@@ -1,4 +1,4 @@
-"""Firma un trasferimento Alice -> Bob per il collaudo su un disco nuovo."""
+"""Firma trasferimenti Alice -> Bob con la chiave del collaudo corrente."""
 
 import hashlib
 import struct
@@ -17,7 +17,8 @@ def sign_transfer(directory, nonce):
     message.extend(struct.pack("<QQ", amount, nonce))
     payload.write_bytes(message)
 
-    subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", key], check=True)
+    if not key.exists():
+        subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", key], check=True)
     public_der = subprocess.check_output(
         ["openssl", "pkey", "-in", key, "-pubout", "-outform", "DER"]
     )
