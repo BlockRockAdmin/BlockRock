@@ -1,0 +1,75 @@
+#!/bin/sh
+export PATH=/bin
+umask 077
+
+fail() {
+    echo "BLOCKROCK_INIT_ERROR: $*"
+    sync
+    poweroff -f
+    # Se il kernel rifiuta poweroff, evita di uscire da PID 1.
+    while :; do sleep 60; done
+}
+
+load_modules() {
+    while IFS= read -r module; do
+        insmod "$module" || fail "insmod $module"
+    done < "$1"
+}
+
+mount -t devtmpfs devtmpfs /dev || fail devtmpfs
+exec </dev/console >/dev/console 2>&1
+mount -t proc proc /proc || fail proc
+mount -t sysfs sysfs /sys || fail sysfs
+load_modules /modules/network
+
+ip link set lo up || fail "loopback"
+ip link set eth0 up || fail "virtio-net"
+udhcpc -f -q -n -t 4 -T 1 -i eth0 -s /udhcpc.sh || fail "DHCP"
+address=$(ip -4 addr show dev eth0) || fail "lettura indirizzo IPv4"
+case "$address" in
+    *" inet "*) printf '%s\n' "$address" ;;
+    *) fail "DHCP senza indirizzo IPv4" ;;
+esac
+
+state=/run/blockrock
+case " $(cat /proc/cmdline) " in
+    *" blockrock.disk=1 "*)
+        load_modules /modules/disk
+        mount -t ext4 -o noatime /dev/vda /data || fail "ext4 su /dev/vda"
+        state=/data
+        ;;
+esac
+mkdir -p "$state" || fail "directory $state"
+cd "$state" || fail "chdir $state"
+
+export TRONGRIDAPIKEY=test-only TRON_ADDRESS=test-only
+export ROCKET_ADDRESS=0.0.0.0 ROCKET_PORT=8000 ROCKET_CLI_COLORS=false
+export ROCKET_SHUTDOWN='{ctrlc=false,signals=[],grace=2,mercy=3}'
+export CHAIN_PATH="$state/chain.json" AUTHORITY_KEY_PATH="$state/authority.key"
+
+shutdown() {
+    trap '' TERM
+    kill -TERM "$node_pid" || fail "SIGTERM al nodo"
+    wait "$node_pid" || fail "uscita del nodo dopo SIGTERM ($?)"
+    sync || fail "sync"
+    if [ "$state" = /data ]; then
+        cd /
+        umount /data || fail "umount /data"
+    fi
+    echo BLOCKROCK_SHUTDOWN_OK
+    poweroff -f || fail "poweroff"
+}
+
+# La seconda seriale è collegata a una FIFO privata sul lato host.
+stty -F /dev/ttyS1 raw -echo || fail "console di arresto"
+/bin/node &
+node_pid=$!
+trap shutdown TERM
+(
+    cd / || exit 1
+    if IFS= read -r request < /dev/ttyS1 && [ "$request" = poweroff ]; then
+        kill -TERM 1
+    fi
+) &
+wait "$node_pid"
+fail "il nodo è uscito prima della richiesta di arresto ($?)"

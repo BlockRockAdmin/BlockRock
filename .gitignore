@@ -34,3 +34,7 @@ nohup.out
 
 # File di build Android (se usati)
 android-ndk-*.zip
+
+# Python
+__pycache__/
+*.pyc
