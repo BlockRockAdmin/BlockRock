@@ -1,4 +1,4 @@
-"""Collaudi dei primi tre passi, a partire dalle risposte del nodo via REST."""
+"""Collaudi host e VM e funzioni condivise per l'accesso via REST."""
 
 import argparse
 from contextlib import contextmanager
@@ -39,10 +39,13 @@ def outcome(label, passed, total=RUNS):
     return int(passed != total)
 
 
-def available_port():
+def available_port(excluded=None):
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.bind(("127.0.0.1", 0))
-        return listener.getsockname()[1]
+        port = listener.getsockname()[1]
+        if port == excluded:
+            return available_port()
+        return port
 
 
 def request(port, path, body=None, timeout=1):
@@ -193,8 +196,8 @@ def host_in_netns():
 
 
 @contextmanager
-def vm(args, work, log, disk=None):
-    port = available_port()
+def vm(args, work, log, disk=None, *, peer_link=None):
+    port = available_port(excluded=peer_link[1] if peer_link else None)
     control = work / "power.in"
     for fifo in (control, work / "power.out"):
         os.mkfifo(fifo, 0o600)
@@ -210,6 +213,12 @@ def vm(args, work, log, disk=None):
     if disk is not None:
         cmdline += " blockrock.disk=1"
         command += ["-drive", f"file={disk},if=virtio,format=raw"]
+    if peer_link is not None:
+        endpoint, link_port, mac = peer_link
+        command += [
+            "-netdev", f"socket,id=p2p,{endpoint}=127.0.0.1:{link_port}",
+            "-device", f"virtio-net-pci,netdev=p2p,mac={mac}",
+        ]
     command += ["-append", cmdline]
     with launch(command, work, log) as (process, started):
         try:
@@ -354,12 +363,26 @@ ERRORS = (Failure, OSError, ValueError, TypeError, KeyError, http.client.HTTPExc
           subprocess.SubprocessError)
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=("host", "host-in-netns", "direct", "reboot"))
+def vm_options(parser):
     parser.add_argument("--accel", choices=("tcg", "kvm"), default="tcg")
     parser.add_argument("--kernel", type=Path, default=KERNEL)
     parser.add_argument("--initramfs", type=Path, default=INITRAMFS)
+
+
+def vm_files_available(args):
+    args.kernel = args.kernel.resolve()
+    args.initramfs = args.initramfs.resolve()
+    for path in (args.kernel, args.initramfs):
+        if not path.is_file() or not os.access(path, os.R_OK):
+            print(f"File richiesto non leggibile: {path}", flush=True)
+            return False
+    return True
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("mode", choices=("host", "host-in-netns", "direct", "reboot"))
+    vm_options(parser)
     args = parser.parse_args()
     if args.mode == "host-in-netns":
         return host_in_netns()
@@ -370,13 +393,9 @@ def main():
             print(f"  FALLITO: {error}", flush=True)
             return outcome("baseline host", 0)
 
-    args.kernel = args.kernel.resolve()
-    args.initramfs = args.initramfs.resolve()
     label = "boot RAM" if args.mode == "direct" else "persistenza"
-    for path in (args.kernel, args.initramfs):
-        if not path.is_file() or not os.access(path, os.R_OK):
-            print(f"File richiesto non leggibile: {path}", flush=True)
-            return outcome(f"{label} {args.accel}", 0)
+    if not vm_files_available(args):
+        return outcome(f"{label} {args.accel}", 0)
     return direct(args) if args.mode == "direct" else reboot(args)
 
 

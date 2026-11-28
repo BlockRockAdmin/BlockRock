@@ -47,6 +47,15 @@ export ROCKET_ADDRESS=0.0.0.0 ROCKET_PORT=8000 ROCKET_CLI_COLORS=false
 export ROCKET_SHUTDOWN='{ctrlc=false,signals=[],grace=2,mercy=3}'
 export CHAIN_PATH="$state/chain.json" AUTHORITY_KEY_PATH="$state/authority.key"
 
+# I collaudi P2P aggiungono questo file all'initramfs di ciascuna VM.
+if [ -f /run/blockrock/vm.env ]; then
+    . /run/blockrock/vm.env || fail "configurazione VM"
+    export AUTHORITY_NAME
+    ip link set eth1 up || fail "virtio-net P2P"
+    ip -4 addr add "$P2P_ADDRESS" dev eth1 || fail "indirizzo IPv4 P2P"
+    ip -4 route add 224.0.0.251/32 dev eth1 || fail "rotta mDNS P2P"
+fi
+
 shutdown() {
     trap '' TERM
     kill -TERM "$node_pid" || fail "SIGTERM al nodo"
