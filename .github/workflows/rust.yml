@@ -45,7 +45,8 @@ jobs:
 
   nexus:
     name: Nexus - build, account e sincronizzazione
-    runs-on: ubuntu-latest
+    # Playwright 1.58.2 non installa Chromium su ubuntu-latest (26.04).
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
