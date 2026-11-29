@@ -1,0 +1,281 @@
+[
+  {
+    "name": "genesis",
+    "brau": "genesis.brau",
+    "profile": "profile.json",
+    "outcome": "ok",
+    "block_index": null
+  },
+  {
+    "name": "transfer",
+    "brau": "transfer.brau",
+    "profile": "profile.json",
+    "outcome": "ok",
+    "block_index": null
+  },
+  {
+    "name": "empty-payload",
+    "brau": "empty-payload.brau",
+    "profile": "profile.json",
+    "outcome": "ok",
+    "block_index": null
+  },
+  {
+    "name": "utf8-multiple-authorities",
+    "brau": "utf8-multiple-authorities.brau",
+    "profile": "profile-tip.json",
+    "outcome": "ok",
+    "block_index": null
+  },
+  {
+    "name": "wrong-index",
+    "brau": "wrong-index.brau",
+    "profile": "profile.json",
+    "outcome": "index",
+    "block_index": 1
+  },
+  {
+    "name": "wrong-link",
+    "brau": "wrong-link.brau",
+    "profile": "profile.json",
+    "outcome": "link",
+    "block_index": 2
+  },
+  {
+    "name": "wrong-hash",
+    "brau": "wrong-hash.brau",
+    "profile": "profile.json",
+    "outcome": "hash",
+    "block_index": 2
+  },
+  {
+    "name": "wrong-seal",
+    "brau": "wrong-seal.brau",
+    "profile": "profile.json",
+    "outcome": "seal",
+    "block_index": 2
+  },
+  {
+    "name": "missing-seal",
+    "brau": "missing-seal.brau",
+    "profile": "profile.json",
+    "outcome": "missing_seal",
+    "block_index": 2
+  },
+  {
+    "name": "wrong-key",
+    "brau": "utf8-multiple-authorities.brau",
+    "profile": "profile-wrong-key.json",
+    "outcome": "seal",
+    "block_index": 2
+  },
+  {
+    "name": "unknown-authority",
+    "brau": "utf8-multiple-authorities.brau",
+    "profile": "profile-unknown-authority.json",
+    "outcome": "authority",
+    "block_index": 2
+  },
+  {
+    "name": "wrong-id-with-valid-seal",
+    "brau": "wrong-id-with-valid-seal.brau",
+    "profile": "profile.json",
+    "outcome": "transaction_id",
+    "block_index": 2
+  },
+  {
+    "name": "wrong-payload",
+    "brau": "wrong-payload.brau",
+    "profile": "profile.json",
+    "outcome": "transaction_id",
+    "block_index": 2
+  },
+  {
+    "name": "invalid-utf8",
+    "brau": "invalid-utf8.brau",
+    "profile": "profile.json",
+    "outcome": "utf8",
+    "block_index": 2
+  },
+  {
+    "name": "invalid-option-tag",
+    "brau": "invalid-option-tag.brau",
+    "profile": "profile.json",
+    "outcome": "option_tag",
+    "block_index": 0
+  },
+  {
+    "name": "empty-input",
+    "brau": "empty-input.brau",
+    "profile": "profile.json",
+    "outcome": "empty_input",
+    "block_index": null
+  },
+  {
+    "name": "wrong-magic",
+    "brau": "wrong-magic.brau",
+    "profile": "profile.json",
+    "outcome": "magic",
+    "block_index": null
+  },
+  {
+    "name": "wrong-version",
+    "brau": "wrong-version.brau",
+    "profile": "profile.json",
+    "outcome": "version",
+    "block_index": null
+  },
+  {
+    "name": "truncated-header",
+    "brau": "truncated-header.brau",
+    "profile": "profile.json",
+    "outcome": "truncated",
+    "block_index": null
+  },
+  {
+    "name": "truncated-block",
+    "brau": "truncated-block.brau",
+    "profile": "profile.json",
+    "outcome": "truncated",
+    "block_index": 2
+  },
+  {
+    "name": "first-error-before-truncation",
+    "brau": "first-error-before-truncation.brau",
+    "profile": "profile.json",
+    "outcome": "index",
+    "block_index": 1
+  },
+  {
+    "name": "empty-chain",
+    "brau": "empty-chain.brau",
+    "profile": "profile.json",
+    "outcome": "empty_chain",
+    "block_index": null
+  },
+  {
+    "name": "trailing-bytes",
+    "brau": "trailing-bytes.brau",
+    "profile": "profile.json",
+    "outcome": "trailing_bytes",
+    "block_index": null
+  },
+  {
+    "name": "record-trailing",
+    "brau": "record-trailing.brau",
+    "profile": "profile.json",
+    "outcome": "record_trailing",
+    "block_index": 0
+  },
+  {
+    "name": "too-many-blocks",
+    "brau": "too-many-blocks.brau",
+    "profile": "profile.json",
+    "outcome": "block_limit",
+    "block_index": null
+  },
+  {
+    "name": "block-count-at-limit",
+    "brau": "block-count-at-limit.brau",
+    "profile": "profile.json",
+    "outcome": "truncated",
+    "block_index": 1
+  },
+  {
+    "name": "oversized-record",
+    "brau": "oversized-record.brau",
+    "profile": "profile.json",
+    "outcome": "length_limit",
+    "block_index": 0
+  },
+  {
+    "name": "oversized-string",
+    "brau": "oversized-string.brau",
+    "profile": "profile.json",
+    "outcome": "length_limit",
+    "block_index": 0
+  },
+  {
+    "name": "short-string",
+    "brau": "short-string.brau",
+    "profile": "profile.json",
+    "outcome": "truncated",
+    "block_index": 0
+  },
+  {
+    "name": "impossible-transaction-count",
+    "brau": "impossible-transaction-count.brau",
+    "profile": "profile.json",
+    "outcome": "truncated",
+    "block_index": 0
+  },
+  {
+    "name": "export-size-at-limit",
+    "brau": "genesis.brau",
+    "profile": "profile.json",
+    "outcome": "trailing_bytes",
+    "block_index": null,
+    "pad_to_bytes": 16777216
+  },
+  {
+    "name": "export-size-over-limit",
+    "brau": "genesis.brau",
+    "profile": "profile.json",
+    "outcome": "export_limit",
+    "block_index": null,
+    "pad_to_bytes": 16777217
+  },
+  {
+    "name": "wrong-genesis",
+    "brau": "genesis.brau",
+    "profile": "profile-wrong-genesis.json",
+    "outcome": "genesis",
+    "block_index": 0
+  },
+  {
+    "name": "wrong-tip-height",
+    "brau": "transfer.brau",
+    "profile": "profile-tip.json",
+    "outcome": "tip_height",
+    "block_index": null
+  },
+  {
+    "name": "wrong-tip-hash",
+    "brau": "utf8-multiple-authorities.brau",
+    "profile": "profile-wrong-tip-hash.json",
+    "outcome": "tip_hash",
+    "block_index": null
+  },
+  {
+    "name": "replay-wrong-signature",
+    "brau": "replay-wrong-signature.brau",
+    "profile": "profile.json",
+    "outcome": "ok",
+    "block_index": null,
+    "replay_error": "invalid_signature"
+  },
+  {
+    "name": "replay-wrong-nonce",
+    "brau": "replay-wrong-nonce.brau",
+    "profile": "profile.json",
+    "outcome": "ok",
+    "block_index": null,
+    "replay_error": "invalid_nonce"
+  },
+  {
+    "name": "replay-duplicate",
+    "brau": "replay-duplicate.brau",
+    "profile": "profile.json",
+    "outcome": "ok",
+    "block_index": null,
+    "replay_error": "duplicate_transaction"
+  },
+  {
+    "name": "replay-insufficient-funds",
+    "brau": "replay-insufficient-funds.brau",
+    "profile": "profile.json",
+    "outcome": "ok",
+    "block_index": null,
+    "replay_error": "insufficient_funds"
+  }
+]
