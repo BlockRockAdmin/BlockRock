@@ -43,6 +43,49 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
+  verifier:
+    name: Revisore bare-metal - parità host e QEMU
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: x86_64-unknown-none
+
+      - name: Format
+        working-directory: os/verifier
+        run: cargo fmt --check
+
+      - name: Cache cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            os/verifier -> target
+
+      - name: Install NASM, GRUB and QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nasm grub-common qemu-system-x86
+
+      - name: Fetch locked dependencies for both workspaces
+        run: |
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path os/verifier/Cargo.toml
+
+      - name: Clippy
+        working-directory: os/verifier
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Test host parity and QEMU corpus
+        run: make -C os/verifier test ACCEL=tcg
+
+      - name: Benchmark in QEMU
+        run: make -C os/verifier bench ACCEL=tcg RUNS=5
+
   nexus:
     name: Nexus - build, account e sincronizzazione
     # Playwright 1.58.2 non installa Chromium su ubuntu-latest (26.04).
