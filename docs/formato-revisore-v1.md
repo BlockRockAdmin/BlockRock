@@ -87,8 +87,8 @@ vuoto per un export di sola genesi.
 `tip.height` è l’indice della punta, con la genesi a quota zero. Quando il
 checkpoint è presente, richiede esattamente altezza e hash indicati. Senza
 checkpoint viene accettato qualunque prefisso valido che inizi dalla genesi
-fidata. Il mezzo con cui il revisore bare-metal riceverà il profilo resta da
-definire al passo 7.
+fidata. Il revisore bare-metal riceve il profilo nel formato BRPF v1 descritto
+in appendice.
 
 ## Byte di consenso
 
@@ -213,3 +213,39 @@ messaggio del sigillo e al sigillo, in hex. Per ciascuna transazione riporta
 messaggio firmato, ID e firma opzionale. Le firme usano seed di test da 32 byte
 ripetuti (`01` per `validator-a`, `02` per `validator-b`, `03` per `Alice`).
 La genesi ha timestamp 0. Gli altri blocchi usano `1700000000 + indice`.
+
+## Appendice · Profilo binario BRPF v1
+
+Il modulo Multiboot 1 numero 0 contiene l’export BRAU. Il modulo numero 1
+contiene il profilo fidato BRPF ottenuto separatamente. Tutti gli interi sono
+little-endian e i campi si susseguono senza padding, come in BRAU.
+
+| Ordine | Campo | Codifica |
+| --- | --- | --- |
+| 1 | Magic | 4 byte ASCII `BRPF` (`42 52 50 46` in hex) |
+| 2 | Versione | `u16`, valore 1 |
+| 3 | Genesi attesa | 32 byte raw dell’hash |
+| 4 | Numero di autorità | `u32`, anche zero |
+| 5 | Autorità | Per ciascuna, stringa del nome seguita da 32 byte raw della chiave pubblica Ed25519 |
+| 6 | Checkpoint | Tag `u8`, con `0x00` per assente oppure `0x01` seguito da altezza `u32` e hash raw da 32 byte |
+
+Ogni nome è una lunghezza `u32` in byte seguita da UTF-8 valido, secondo
+la codifica delle stringhe BRAU, con un massimo di 16 MiB per nome.
+Le autorità sono in ordine lessicografico strettamente crescente sui byte
+UTF-8 dei nomi. Un nome duplicato, una chiave rifiutata da
+`VerifyingKey::from_bytes` di Dalek 2.1.1 o un ordine errato rende invalido
+il profilo. L’altezza del checkpoint è compresa fra 0 e 9.999. Tag sconosciuti,
+troncamenti e byte residui rendono invalido il profilo.
+
+Dalla radice, il convertitore valida il JSON con `TrustedProfile::from_json`
+e scrive la rappresentazione binaria.
+
+```sh
+cargo run --offline --locked -p blockrock-core-lib --example profile_brpf -- \
+  blockrock-core/tests/fixtures/audit/profile-tip.json profile.brpf
+```
+
+Il guest valida BRPF prima di avviare l’audit. Un profilo invalido produce
+`profile`. Una consegna Multiboot invalida produce `boot`. Entrambi gli
+esiti riguardano l’avvio e hanno indice assente. La tabella degli esiti BRAU
+si applica dopo il caricamento del profilo.

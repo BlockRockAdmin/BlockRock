@@ -72,6 +72,32 @@ impl TrustedProfile {
             tip: profile.tip,
         })
     }
+
+    /// Encodes the validated profile for the bare-metal verifier.
+    pub fn to_brpf(&self) -> io::Result<Vec<u8>> {
+        let mut bytes = b"BRPF\x01\x00".to_vec();
+        bytes.extend_from_slice(&decode_hex(&self.genesis_hash)?);
+        let count = u32::try_from(self.authorities.len()).map_err(invalid_profile)?;
+        bytes.extend_from_slice(&count.to_le_bytes());
+        for (name, key) in &self.authorities {
+            if name.len() > MAX_EXPORT_BYTES {
+                return Err(invalid_profile(
+                    "authority name exceeds BRPF v1 length limit",
+                ));
+            }
+            bytes.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(name.as_bytes());
+            bytes.extend_from_slice(key.as_bytes());
+        }
+        if let Some(tip) = &self.tip {
+            bytes.push(1);
+            bytes.extend_from_slice(&tip.height.to_le_bytes());
+            bytes.extend_from_slice(&decode_hex(&tip.hash)?);
+        } else {
+            bytes.push(0);
+        }
+        Ok(bytes)
+    }
 }
 
 fn decode_hex(value: &str) -> io::Result<[u8; 32]> {

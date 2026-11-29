@@ -108,6 +108,8 @@ e il capitale investito comportano rischi diversi e non assicurano guadagni.
 - **[Visione del prodotto](docs/visione-prodotto.md)** — percorso, confini e principi.
 - **[Roadmap](docs/roadmap.md)** — cosa è stato realizzato e cosa resta da definire.
 - **[Monitoraggio metabolico](docs/hypothalamus.md)** — telemetria locale del nodo.
+- **[BlockRock OS](os/linux/README.md)** — il nodo come immagine Linux minima, in RAM, su disco e in rete P2P.
+- **[Revisore bare-metal](os/verifier/README.md)** — verifica la catena esportata senza sistema operativo.
 
 <details>
 <summary><strong>Esplora il repository</strong></summary>
@@ -119,8 +121,14 @@ e il capitale investito comportano rischi diversi e non assicurano guadagni.
 | [`nexus/`](nexus/) | Interfaccia e servizio dello spazio personale. |
 | [`docs/`](docs/) | Visione, guide e documentazione tecnica. |
 | [`iot/`](iot/), [`ml/`](ml/), [`lifeforge/`](lifeforge/) | Idee e documentazione iniziale per sviluppi futuri. |
+| [`os/linux/`](os/linux/) | Immagine avviabile del nodo e relativi collaudi in QEMU. |
+| [`os/verifier/`](os/verifier/) | Revisore bare-metal dell’export BRAU. |
 
 </details>
+
+## Crediti
+
+L’avvio del [revisore bare-metal](os/verifier/README.md) (header Multiboot 1 e passaggio al long mode) deriva da `02-baremetal-os/boot.asm` di [llm.asm](https://github.com/alesha-pro/llm.asm), di Alexey Fateev, commit `9389c88`, con licenza MIT. La licenza originale è in [`os/verifier/LICENSE.llm.asm`](os/verifier/LICENSE.llm.asm).
 
 ---
 
