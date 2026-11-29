@@ -29,6 +29,16 @@ BlockRock è un progetto open-source guidato dalla community. Ogni contributo è
 - Testa sempre le tue modifiche prima di inviare una PR.
 - Segnala bug o suggerimenti tramite le [GitHub Issues](https://github.com/BlockRockAdmin/BlockRock/issues).
 
+## Licenza dei contributi
+
+BlockRock è distribuito con la licenza GNU AGPL-3.0-only. Inviando un contributo (pull request, patch o altro codice) dichiari che:
+
+1. il contributo è opera tua, oppure hai il diritto di cederlo a queste condizioni;
+2. il contributo viene distribuito con la licenza del progetto, AGPL-3.0-only;
+3. il maintainer di BlockRock può distribuire il contributo anche con altre licenze, comprese licenze commerciali.
+
+Se non sei d'accordo con il punto 3, scrivilo nella pull request prima che venga unita.
+
 ## Supporto
 
 Per domande, suggerimenti o problemi, apri una issue o contattaci tramite la community.
