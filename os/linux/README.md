@@ -23,6 +23,20 @@ Il test P2P esegue tre prove con un’autorità A e un seguace B. Le seconde NIC
 
 Il test compila `os_fixture` con Cargo offline e aggiunge un piccolo archivio cpio all’initramfs di ciascuna VM. La chiave privata di A è in un file temporaneo nella sua immagine. B parte dalla stessa genesi con la sola A nel set PoA e con la sua chiave pubblica già registrata.
 
+## ISO avviabile e benchmark
+
+Dopo la build del nodo e dell’initramfs, costruire l’ISO ibrida BIOS/UEFI con `grub-mkrescue`. Su Debian servono `grub-common`, `grub-pc-bin`, `grub-efi-amd64-bin`, `xorriso` e `mtools`. Per il benchmark servono Python 3, QEMU x86-64 e `ovmf`.
+
+```bash
+bash os/linux/build-iso.sh
+python3 os/linux/bench-boot.py --runs 1 --accel tcg
+python3 os/linux/bench-boot.py --runs 20 --accel kvm
+```
+
+L’ISO si trova in `$CARGO_TARGET_DIR/blockrock-os/blockrock-os.iso` oppure in `target/blockrock-os/blockrock-os.iso` con il target predefinito. La build accetta `--kernel PATH`, `--initramfs PATH` e `--output PATH`. Per un’ISO in un percorso diverso, passare `--iso PATH` al benchmark. Il benchmark prova SeaBIOS e OVMF sia da CD-ROM sia dalla stessa ISO collegata come disco raw. Usa `/usr/share/ovmf/OVMF.fd` o, in sua assenza, `/usr/share/OVMF/OVMF_CODE_4M.fd` con `OVMF_VARS_4M.fd` nella stessa directory. Si può indicare il firmware con `--ovmf PATH`.
+
+`--runs` indica il numero di avvii per combinazione. Ogni VM usa 1 vCPU, 256 MiB e forwarding REST in loopback con `restrict=on`. Il benchmark misura dal lancio di QEMU al primo HTTP 200 su `/health`, verifica l’hash della genesi su `/blocks` e legge `MemTotal - MemAvailable` dentro il guest via seriale 30 s dopo il primo HTTP 200. Riporta per combinazione minimo, mediana, p95 con il metodo del rango più vicino e massimo della RAM. Il budget è 32 MiB per l’ISO, 128 MiB per la RAM e, con KVM, 5 s per il p95 di ciascuna combinazione. La riga `ESITO` conta gli avvii e i controlli sui budget.
+
 ## Misure del 28/11/2026
 
 Kernel Debian 6.12.118, nodo release, QEMU 10.0 con KVM, 1 vCPU e 256 MiB.
@@ -35,6 +49,12 @@ Kernel Debian 6.12.118, nodo release, QEMU 10.0 con KVM, 1 vCPU e 256 MiB.
 | VM, disco ext4, 2 riavvii | 3/3 | 1,91 s; transazione confermata in 4,98 s (tick da 5 s) |
 | Due VM, P2P: B recupera 3 blocchi | 3/3 | 2,04–2,16 s dal lancio di B (TCG: 5,5–5,8 s) |
 | Due VM, P2P: nuovo blocco da A a B | 3/3 | 2,98–3,08 s dall'invio REST ad A, sigillo incluso (TCG: 4,3–4,6 s) |
+| ISO, BIOS da CD (29/11) | 20/20 | primo `/health` 200: mediana 2,92 s, p95 2,97 s; RAM a riposo 50 MiB |
+| ISO, BIOS da disco virtio | 20/20 | mediana 2,17 s, p95 2,27 s; 50 MiB |
+| ISO, UEFI (OVMF) da CD | 20/20 | mediana 3,32 s, p95 3,67 s; 48 MiB |
+| ISO, UEFI (OVMF) da disco virtio | 20/20 | mediana 2,17 s, p95 2,32 s; 48 MiB |
+
+ISO ibrida: 25.944.064 byte (24,7 MiB). La RAM a riposo è `MemTotal - MemAvailable` letta nel guest 30 s dopo il primo `200`. Con un disco IDE emulato (`ide-hd`) al posto di virtio, firmware e GRUB aggiungono circa 3,5 s: UEFI da disco arrivava a 5,7 s. Per questo il banco usa virtio, come le VM reali. L'ISO contiene `init-iso`, un involucro dell'init che risponde solo alla misura della RAM su una terza seriale: va tolto in un'immagine di produzione.
 
 Initramfs: circa 8,8 MB (8,4 MiB), nodo incluso (17,9 MB prima della compressione). La genesi è deterministica: stesso hash sull'host e nelle VM.
 
