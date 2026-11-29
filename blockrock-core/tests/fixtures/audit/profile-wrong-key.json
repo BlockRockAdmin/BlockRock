@@ -1,0 +1,13 @@
+{
+  "authorities": [
+    {
+      "name": "validator-a",
+      "public_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+    },
+    {
+      "name": "validator-b",
+      "public_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+    }
+  ],
+  "genesis_hash": "1b092ff86d1d33e1ceccfd10fb97d33f6d32f2afa5303737386fa8a9ba5d0d66"
+}
