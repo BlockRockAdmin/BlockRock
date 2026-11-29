@@ -130,6 +130,16 @@ e il capitale investito comportano rischi diversi e non assicurano guadagni.
 
 L’avvio del [revisore bare-metal](os/verifier/README.md) (header Multiboot 1 e passaggio al long mode) deriva da `02-baremetal-os/boot.asm` di [llm.asm](https://github.com/alesha-pro/llm.asm), di Alexey Fateev, commit `9389c88`, con licenza MIT. La licenza originale è in [`os/verifier/LICENSE.llm.asm`](os/verifier/LICENSE.llm.asm).
 
+## Licenza
+
+Copyright (C) 2025–2026 BlockRockAdmin.
+
+BlockRock è distribuito con la licenza [GNU AGPL-3.0](LICENSE.md), solo versione 3 (`AGPL-3.0-only`).
+Chi modifica BlockRock e lo distribuisce, oppure lo offre ad altri come servizio in rete, deve pubblicare il codice completo delle modifiche con la stessa licenza.
+
+Le versioni fino al commit `043ed15` (29/11/2026) restano disponibili con la licenza MIT con cui erano state pubblicate.
+Per usare BlockRock con condizioni diverse dalla AGPL, apri una issue per chiedere una licenza separata al maintainer.
+
 ---
 
 <p align="center">
@@ -137,5 +147,5 @@ L’avvio del [revisore bare-metal](os/verifier/README.md) (header Multiboot 1 e
   <a href="CONTRIBUTING.md">Contribuisci</a> ·
   <a href="https://github.com/BlockRockAdmin/BlockRock/issues">Segnala un problema</a> ·
   <a href="https://github.com/sponsors/BlockRockAdmin">Sostieni il progetto</a> ·
-  <a href="LICENSE.md">Licenza MIT</a>
+  <a href="LICENSE.md">Licenza AGPL-3.0</a>
 </p>

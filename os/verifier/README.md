@@ -11,6 +11,8 @@ long mode derivano da `02-baremetal-os/boot.asm` di Alexey Fateev,
 commit `9389c88`, con licenza MIT. [llm.asm](https://github.com/alesha-pro/llm.asm)
 [Licenza originale](LICENSE.llm.asm)
 
+Il revisore è distribuito con la licenza AGPL-3.0-only di BlockRock. Il codice derivato da llm.asm conserva la nota di copyright e la licenza MIT originali.
+
 ## Build e test
 
 Dalla radice del repository, con NASM, GNU objcopy, grub-file e il target Rust
