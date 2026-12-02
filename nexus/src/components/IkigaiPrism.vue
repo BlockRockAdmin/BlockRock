@@ -1,18 +1,60 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from "vue";
+import { computed, reactive, ref, watch } from "vue";
+import { emptyPrismValues, makeId, maxPrismEntries } from "../domain/journey";
+import type { Journey, PrismArea, PrismFeeling, PrismValues } from "../domain/journey";
 
-type Area = "amore" | "capacita" | "mondo" | "risorse";
-type Feeling = "non_definito" | "equilibrio" | "pressione";
-const areas: { id: Area; name: string; hint: string; color: string; cx: number; cy: number }[] = [
+const props = defineProps<{
+  journey: Journey;
+  canEdit: boolean;
+  change: (update: (value: Journey) => void, announcement: string) => Promise<void>;
+}>();
+const areas: { id: PrismArea; name: string; hint: string; color: string; cx: number; cy: number }[] = [
   { id: "amore", name: "Ciò che ami", hint: "Interessi, piaceri e ciò che ti fa sentire vivo.", color: "#ff486a", cx: 170, cy: 116 },
   { id: "capacita", name: "Le tue capacità", hint: "Ciò che sai fare e ciò che desideri imparare.", color: "#62f3a6", cx: 224, cy: 169 },
   { id: "mondo", name: "Il mondo intorno", hint: "Relazioni, bisogni e contributo agli altri.", color: "#2ac984", cx: 170, cy: 222 },
   { id: "risorse", name: "Le tue risorse", hint: "Sostentamento, lavoro e spazio economico.", color: "#d63357", cx: 116, cy: 169 },
 ];
-const selected = ref<Area>("amore");
-const values = reactive<Record<Area, Feeling>>({ amore: "non_definito", capacita: "non_definito", mondo: "non_definito", risorse: "non_definito" });
-const labels: Record<Feeling, string> = { non_definito: "Da esplorare", equilibrio: "Trova spazio", pressione: "Sotto pressione" };
+const selected = ref<PrismArea>("amore");
+const draftValues = reactive<PrismValues>(emptyPrismValues());
+const draftNote = ref("");
+const draftTouched = ref(false);
+const viewedId = ref("");
+const deleteId = ref("");
+const visibleCount = ref(10);
+const saving = ref(false);
+const history = computed(() => [...props.journey.prismHistory].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || a.id.localeCompare(b.id)));
+const viewed = computed(() => props.journey.prismHistory.find((entry) => entry.id === viewedId.value));
+const values = computed(() => viewed.value?.values ?? draftValues);
+const canSave = computed(() => props.canEdit && !props.journey.paused && !viewed.value && !saving.value && history.value.length < maxPrismEntries && (Object.values(draftValues).some((feeling) => feeling !== "non_definito") || !!draftNote.value.trim()));
+const labels: Record<PrismFeeling, string> = { non_definito: "Da esplorare", equilibrio: "Trova spazio", pressione: "Sotto pressione" };
 const current = computed(() => areas.find((area) => area.id === selected.value)!);
+const formatDate = (value: string) => new Intl.DateTimeFormat("it-IT", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+watch(() => history.value[0], (latest) => {
+  if (!draftTouched.value) Object.assign(draftValues, latest?.values ?? emptyPrismValues());
+}, { immediate: true });
+function setFeeling(feeling: PrismFeeling) {
+  if (!props.canEdit || props.journey.paused || viewed.value) return;
+  draftValues[selected.value] = feeling;
+  draftTouched.value = true;
+}
+async function save() {
+  if (!canSave.value) return;
+  saving.value = true;
+  const entry = { id: makeId(), createdAt: new Date().toISOString(), values: { ...draftValues }, note: draftNote.value.trim() };
+  try {
+    await props.change((journey) => journey.prismHistory.push(entry), "Lettura del prisma aggiunta al percorso. Puoi annullare l’ultima modifica.");
+    if (props.journey.prismHistory.some((item) => item.id === entry.id)) {
+      draftNote.value = "";
+      draftTouched.value = false;
+    }
+  } finally { saving.value = false; }
+}
+async function remove(id: string) {
+  if (!props.canEdit) return;
+  await props.change((journey) => { journey.prismHistory = journey.prismHistory.filter((entry) => entry.id !== id); }, "Lettura rimossa dal percorso. Puoi annullare l’ultima modifica.");
+  deleteId.value = "";
+  if (!props.journey.prismHistory.some((entry) => entry.id === id) && viewedId.value === id) viewedId.value = "";
+}
 </script>
 
 <template>
@@ -51,12 +93,41 @@ const current = computed(() => areas.find((area) => area.id === selected.value)!
             </span><span class="area-label"><strong>{{ area.name }}</strong><small>{{ labels[values[area.id]] }}</small></span><span class="area-number">0{{ index + 1 }}</span>
           </button>
         </div>
+        <div v-if="viewed" class="prism-viewing" role="status">
+          <strong>Lettura del {{ formatDate(viewed.createdAt) }}</strong>
+          <p v-if="viewed.note" class="prism-saved-note">{{ viewed.note }}</p>
+          <button type="button" @click="viewedId = ''">Torna alla nuova lettura</button>
+        </div>
         <div class="prism-reflection">
           <div><p class="prism-small">{{ current.name.toUpperCase() }}</p><p>{{ current.hint }}</p></div>
-          <fieldset><legend>Come la senti oggi?</legend><div class="prism-choices"><button v-for="choice in (['non_definito', 'equilibrio', 'pressione'] as Feeling[])" :key="choice" type="button" :aria-pressed="values[selected] === choice" @click="values[selected] = choice">{{ labels[choice] }}</button></div></fieldset>
+          <fieldset :disabled="!canEdit || journey.paused || !!viewed"><legend>{{ viewed ? 'Valutazione salvata' : 'Come la senti oggi?' }}</legend><div class="prism-choices"><button v-for="choice in (['non_definito', 'equilibrio', 'pressione'] as PrismFeeling[])" :key="choice" type="button" :aria-pressed="values[selected] === choice" @click="setFeeling(choice)">{{ labels[choice] }}</button></div></fieldset>
         </div>
-        <p class="prism-note">La tua lettura resta in questa pagina e non viene salvata. Nessun valore è calcolato automaticamente.</p>
+        <form v-if="!viewed" class="prism-save form-stack" @submit.prevent="save">
+          <label>Una nota per questa lettura <span class="hint">Facoltativa, fino a 500 caratteri.</span><textarea v-model="draftNote" rows="2" maxlength="500" :disabled="!canEdit || journey.paused" placeholder="Che cosa ha inciso sul tuo equilibrio?" @input="draftTouched = true"></textarea></label>
+          <button type="submit" class="primary" :disabled="!canSave">{{ saving ? 'Salvataggio…' : 'Salva lettura' }}</button>
+          <p v-if="journey.paused" class="prism-note">Il percorso è in pausa. Puoi consultare lo storico e riprendere quando vuoi.</p>
+          <p v-if="history.length >= maxPrismEntries" class="prism-note" role="status">Hai raggiunto {{ maxPrismEntries }} letture. Puoi esportare il percorso e rimuovere le letture che non vuoi più conservare.</p>
+        </form>
+        <p class="prism-note">Con «Salva lettura» conservi le scelte nel tuo account Nexus. Le modifiche non salvate restano in questa pagina. Nessun valore è calcolato automaticamente.</p>
       </div>
     </div>
+    <section class="prism-history" aria-labelledby="prism-history-title">
+      <div class="card-heading"><div><p class="prism-small">IL PERCORSO NEL TEMPO</p><h2 id="prism-history-title">Storico del prisma</h2></div><span class="count">{{ history.length }}</span></div>
+      <p v-if="!history.length" class="muted">Le letture che scegli di salvare appariranno qui. Puoi iniziare quando vuoi.</p>
+      <ol v-else class="prism-history-list">
+        <li v-for="entry in history.slice(0, visibleCount)" :key="entry.id" class="prism-history-entry">
+          <time :datetime="entry.createdAt">{{ formatDate(entry.createdAt) }}</time>
+          <ul class="prism-history-values"><li v-for="area in areas" :key="area.id" :class="entry.values[area.id]"><strong>{{ area.name }}</strong><span>{{ labels[entry.values[area.id]] }}</span></li></ul>
+          <p v-if="entry.note" class="prism-saved-note">{{ entry.note }}</p>
+          <div class="button-row">
+            <button type="button" :aria-pressed="viewedId === entry.id" :aria-label="`Visualizza lettura del ${formatDate(entry.createdAt)}`" @click="viewedId = entry.id">Visualizza nel prisma</button>
+            <button v-if="deleteId !== entry.id" type="button" :disabled="!canEdit" :aria-label="`Elimina lettura del ${formatDate(entry.createdAt)}`" @click="deleteId = entry.id">Elimina</button>
+            <template v-else><span>Vuoi rimuovere questa lettura?</span><button type="button" class="danger" :disabled="!canEdit" @click="remove(entry.id)">Conferma eliminazione</button><button type="button" @click="deleteId = ''">Annulla eliminazione</button></template>
+          </div>
+        </li>
+      </ol>
+      <button v-if="history.length > visibleCount" type="button" @click="visibleCount += 10">Mostra altre letture</button>
+      <p class="prism-note">Le letture e le note fanno parte del percorso: si sincronizzano con lo stesso servizio Nexus e sono incluse nelle esportazioni. Chi amministra il servizio e i suoi backup può leggerle.</p>
+    </section>
   </section>
 </template>

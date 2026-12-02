@@ -34,7 +34,7 @@ scelte e dei propri obiettivi.
 
 ![Anteprima del prisma interattivo Nexus con dati di esempio](docs/assets/nexus-prisma.png)
 
-*Anteprima di Nexus con dati di prova. Le valutazioni nel prisma sono temporanee.*
+*Anteprima di Nexus con dati di prova. Le letture si conservano solo scegliendo «Salva lettura».*
 
 ### Un esempio concreto
 
@@ -93,11 +93,12 @@ dati degli utenti.
 | --- | --- |
 | Nodo Rust prototipale, transazioni firmate, blocchi e rete PoA | Contratti per il percorso e per la riserva |
 | Nexus con account privati, obiettivi e passi personali | Gateway collegati automaticamente e permessi per categoria |
-| Prisma interattivo e anteprima temporanea di file locali | Storico del prisma e analisi delle relazioni tra gli eventi |
+| Prisma interattivo con storico privato e anteprima temporanea di file locali | Analisi delle relazioni tra gli eventi |
 | Esportazione, ripristino e sincronizzazione con lo stesso servizio Nexus | Regole operative per il cuscinetto e l’eventuale gestione multi-asset |
 
-La lettura del prisma oggi è temporanea e scelta dalla persona; non viene dedotta
-dai dati. Il nodo è un prototipo e la sua mempool non è persistente. La riserva
+Le letture del prisma sono scelte dalla persona e salvate nel suo account Nexus,
+con note facoltative e possibilità di eliminarle; non vengono dedotte dai dati.
+Il nodo è un prototipo e la sua mempool non è persistente. La riserva
 e il capitale investito comportano rischi diversi e non assicurano guadagni.
 
 ## Inizia da qui

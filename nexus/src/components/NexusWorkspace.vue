@@ -178,7 +178,12 @@ const formatTime = (value: string) =>
               Riprendi il percorso
             </button>
           </div>
-          <PersonalGateway v-if="page === 'gateway'" />
+          <PersonalGateway
+            v-if="page === 'gateway'"
+            :journey="app.journey"
+            :can-edit="app.canEdit"
+            :change="app.change"
+          />
           <DataPanel
             v-else-if="page === 'data'"
             :journey="app.journey"

@@ -14,6 +14,11 @@ ricarica. Non è un backup o una sincronizzazione. Il nome della fonte e la data
 sono dichiarati nel file, non verificati autonomamente. L'anteprima non calcola
 saldi, non stima perdite e non dispone transazioni.
 
+Il prisma nella stessa pagina è distinto dall'anteprima del gateway: le letture
+e le note che la persona salva esplicitamente sono conservate nel suo account e
+incluse nelle esportazioni Nexus. Il file del gateway rimane temporaneo e non
+viene allegato al percorso quando si salva una lettura.
+
 Formato iniziale (i dati sotto sono inventati):
 
 ```json

@@ -120,7 +120,7 @@ async function removeAccount() {
       <p class="eyebrow">Una copia che controlli tu</p>
       <h2>Esporta il percorso</h2>
       <p class="muted">
-        Il file JSON contiene passi, interessi, obiettivi e stato della pausa. Non contiene password
+        Il file JSON contiene passi, interessi, obiettivi, storico del prisma e stato della pausa. Non contiene password
         né codici di accesso. Conserva la copia in un posto privato.
       </p>
       <button class="primary" @click="exportData">
@@ -160,7 +160,7 @@ async function removeAccount() {
         <h3>{{ filename }}</h3>
         <p>
           {{ imported.steps.length }} passi · {{ imported.goals.length }} obiettivi ·
-          {{ imported.interests.length }} interessi · {{ imported.paused ? "in pausa" : "attivo" }}
+          {{ imported.interests.length }} interessi · {{ imported.prismHistory.length }} letture del prisma · {{ imported.paused ? "in pausa" : "attivo" }}
         </p>
         <fieldset>
           <legend>Come vuoi ripristinare?</legend>
