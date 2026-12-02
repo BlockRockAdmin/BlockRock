@@ -14,12 +14,13 @@ import sqlite3
 import threading
 import time
 from urllib.parse import urlsplit
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
 MAX_BODY = 2_000_000
 SESSION_AGE = 7 * 24 * 60 * 60
@@ -82,14 +83,55 @@ class Goal(StrictModel):
         return value.strip()
 
 
+class PrismValues(StrictModel):
+    amore: Literal["non_definito", "equilibrio", "pressione"]
+    capacita: Literal["non_definito", "equilibrio", "pressione"]
+    mondo: Literal["non_definito", "equilibrio", "pressione"]
+    risorse: Literal["non_definito", "equilibrio", "pressione"]
+
+
+class PrismEntry(StrictModel):
+    id: str = Field(min_length=1, max_length=80, pattern=r"^[a-zA-Z0-9_-]+$")
+    createdAt: str = Field(max_length=40)
+    values: PrismValues
+    note: str = Field(max_length=500)
+
+    @field_validator("createdAt")
+    @classmethod
+    def timestamp(cls, value: str) -> str:
+        return Step.timestamp(value)
+
+    @field_validator("note")
+    @classmethod
+    def note_text(cls, value: str) -> str:
+        if any(ord(char) < 32 and char != "\n" for char in value):
+            raise ValueError("Caratteri di controllo non consentiti")
+        return value.strip()
+
+
 class Journey(StrictModel):
-    version: int = Field(ge=2, le=2)
+    _legacy: bool = PrivateAttr(default=False)
+    version: int = Field(ge=3, le=3)
     paused: bool
     steps: list[Step] = Field(max_length=10000)
     goals: list[Goal] = Field(max_length=100)
     interests: list[str] = Field(max_length=50)
+    prismHistory: list[PrismEntry] = Field(max_length=1000)
 
-    @field_validator("steps", "goals")
+    @model_validator(mode="wrap")
+    @classmethod
+    def migrate_legacy(cls, value, handler):
+        # Normalize old accounts/backups in memory; no destructive database migration.
+        legacy = isinstance(value, dict) and type(value.get("version")) is int and value["version"] == 2
+        if legacy:
+            if "prismHistory" in value:
+                raise ValueError("Il formato precedente non include lo storico")
+            value = {**value, "version": 3, "prismHistory": []}
+        result = handler(value)
+        result._legacy = legacy
+        return result
+
+    @field_validator("steps", "goals", "prismHistory")
     @classmethod
     def unique_ids(cls, values):
         if len({item.id for item in values}) != len(values):
@@ -106,7 +148,7 @@ class Journey(StrictModel):
 
 
 def empty_journey() -> dict:
-    return {"version": 2, "paused": False, "steps": [], "goals": [], "interests": []}
+    return {"version": 3, "paused": False, "steps": [], "goals": [], "interests": [], "prismHistory": []}
 
 
 class Credentials(StrictModel):
@@ -353,11 +395,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/journey")
     def get_journey(request: Request):
         row = current(request)
-        return {"journey": json.loads(row["journey"]), "revision": row["revision"], "updatedAt": row["updated_at"]}
+        return {"journey": Journey.model_validate_json(row["journey"]).model_dump(), "revision": row["revision"], "updatedAt": row["updated_at"]}
 
     @app.put("/api/journey")
     def update_journey(data: Update, request: Request):
         row = current(request)
+        if data.journey._legacy and json.loads(row["journey"]).get("prismHistory"):
+            raise HTTPException(409, "Questa versione non supporta lo storico del prisma. Ricarica Nexus prima di modificare il percorso.")
         now = datetime.now(timezone.utc).isoformat()
         with database.connect() as db:
             changed = db.execute("UPDATE users SET journey=?, revision=revision+1, updated_at=? WHERE id=? AND revision=?", (data.journey.model_dump_json(), now, row["id"], data.revision)).rowcount

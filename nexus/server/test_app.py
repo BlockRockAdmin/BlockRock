@@ -1,5 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from copy import deepcopy
+import json
 import tempfile
 import time
 import unittest
@@ -12,6 +14,11 @@ from server.backup import backup
 ORIGIN = "http://127.0.0.1:5173"
 INVITATION = "test-only-invitation-code"
 PASSWORD = "test-only-password-123"
+PRISM_READING = {
+    "id": "prism-test-1", "createdAt": "2026-12-02T10:00:00Z",
+    "values": {"amore": "equilibrio", "capacita": "non_definito", "mondo": "non_definito", "risorse": "pressione"},
+    "note": "Una nota personale di prova\nCon due righe 🌱",
+}
 
 
 class NexusApiTest(unittest.TestCase):
@@ -106,6 +113,7 @@ class NexusApiTest(unittest.TestCase):
         self.register()
         journey = empty_journey(); journey["paused"] = True
         journey["goals"] = [{"id": "goal-1", "title": "Riserva", "nextStep": "Riguardare le spese", "area": "stability", "done": False}]
+        journey["prismHistory"] = [deepcopy(PRISM_READING)]
         self.client.put("/api/journey", json={"revision": 0, "journey": journey})
         target = Path(self.directory.name) / "backup.db"
         backup(self.settings.database, target)
@@ -116,6 +124,63 @@ class NexusApiTest(unittest.TestCase):
         self.addCleanup(restored.close)
         self.login(restored)
         self.assertEqual(restored.get("/api/journey").json()["journey"], journey)
+
+    def test_prism_is_private_and_synchronized_with_revision_control(self):
+        self.register()
+        journey = empty_journey()
+        journey["prismHistory"] = [deepcopy(PRISM_READING)]
+        self.assertEqual(self.client.put("/api/journey", json={"revision": 0, "journey": journey}).status_code, 200)
+        second = TestClient(self.app, headers={"Origin": ORIGIN})
+        self.addCleanup(second.close)
+        self.login(second)
+        self.assertEqual(second.get("/api/journey").json()["journey"]["prismHistory"], journey["prismHistory"])
+        self.assertEqual(second.put("/api/journey", json={"revision": 0, "journey": empty_journey()}).status_code, 409)
+        other = TestClient(self.app, headers={"Origin": ORIGIN})
+        self.addCleanup(other.close)
+        self.register("other-prism", other)
+        self.assertEqual(other.get("/api/journey?user_id=utente-test").json()["journey"]["prismHistory"], [])
+        self.assertEqual(self.client.get("/api/journey").json()["journey"], journey)
+
+    def test_legacy_accounts_and_updates_migrate_without_loss(self):
+        self.register()
+        legacy = {"version": 2, "paused": True, "steps": [], "goals": [], "interests": ["Musica"]}
+        with self.app.state.database.connect() as db:
+            db.execute("UPDATE users SET journey=?", (json.dumps(legacy),))
+        snapshot = self.client.get("/api/journey").json()
+        migrated = {**legacy, "version": 3, "prismHistory": []}
+        self.assertEqual(snapshot["journey"], migrated)
+        self.assertEqual(snapshot["revision"], 0)
+        # Reading the old data never overwrites it.
+        with self.app.state.database.connect() as db:
+            self.assertEqual(json.loads(db.execute("SELECT journey FROM users").fetchone()[0]), legacy)
+        self.assertEqual(self.client.put("/api/journey", json={"revision": 0, "journey": legacy}).status_code, 200)
+        migrated["prismHistory"] = [deepcopy(PRISM_READING)]
+        self.assertEqual(self.client.put("/api/journey", json={"revision": 1, "journey": migrated}).status_code, 200)
+        self.assertEqual(self.client.get("/api/journey").json()["journey"], migrated)
+        # An old client must not erase saved history, even with the current revision.
+        response = self.client.put("/api/journey", json={"revision": 2, "journey": legacy})
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(self.client.get("/api/journey").json()["journey"], migrated)
+
+    def test_invalid_prism_updates_leave_saved_history_unchanged(self):
+        self.register()
+        journey = empty_journey()
+        journey["prismHistory"] = [deepcopy(PRISM_READING)]
+        self.client.put("/api/journey", json={"revision": 0, "journey": journey})
+        variants = []
+        for field, value in [("createdAt", "2026-02-30T10:00:00Z"), ("note", "x" * 501), ("note", "secret-prism-note\x00"), ("userId", "other-account")]:
+            entry = deepcopy(PRISM_READING); entry[field] = value; variants.append([entry])
+        entry = deepcopy(PRISM_READING); entry["values"]["risorse"] = "profit"; variants.append([entry])
+        variants.append([PRISM_READING, PRISM_READING])
+        variants.append([{**PRISM_READING, "id": f"many-{i}"} for i in range(1001)])
+        for history in variants:
+            response = self.client.put("/api/journey", json={"revision": 1, "journey": {**journey, "prismHistory": history}})
+            self.assertEqual(response.status_code, 422)
+            self.assertNotIn("secret-prism-note", response.text)
+        self.assertEqual(self.client.get("/api/journey").json()["journey"], journey)
+        incomplete = {key: value for key, value in journey.items() if key != "prismHistory"}
+        self.assertEqual(self.client.put("/api/journey", json={"revision": 1, "journey": incomplete}).status_code, 422)
+        self.assertEqual(self.client.put("/api/journey", json={"revision": 1, "journey": {**journey, "version": 2}}).status_code, 422)
 
     def test_recovery_rotates_code_and_revokes_sessions(self):
         original = self.register()

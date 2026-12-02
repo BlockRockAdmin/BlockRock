@@ -16,6 +16,8 @@ const {
   mergeJourney,
   parseSnapshot,
   timestamp,
+  emptyPrismValues,
+  maxPrismEntries,
 } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`);
 const step = { id: "step-1", action: "Sono uscito", createdAt: "2026-11-05T12:00:00.000Z" };
 const goal = {
@@ -143,4 +145,59 @@ test("testi Unicode e prossimo passo su più righe rimangono esportabili", () =>
     interests: ["Straße", "STRASSE"],
   };
   assert.deepEqual(parseImport(exportJourney(journey)), journey);
+});
+
+const reading = {
+  id: "prism-1", createdAt: "2026-12-02T10:00:00Z",
+  values: { ...emptyPrismValues(), amore: "equilibrio", risorse: "pressione" },
+  note: "Una scelta personale\nUna nota facoltativa 🌱",
+};
+test("lo storico del prisma sopravvive a esportazione e ripristino senza mutazioni condivise", () => {
+  const original = { ...emptyJourney(), prismHistory: [reading] };
+  const restored = parseImport(exportJourney(original));
+  assert.deepEqual(restored, original);
+  restored.prismHistory[0].values.risorse = "equilibrio";
+  assert.equal(original.prismHistory[0].values.risorse, "pressione");
+});
+test("percorsi, snapshot e backup versione 2 migrano senza perdere i dati", () => {
+  const legacy = { version: 2, paused: true, steps: [step], goals: [goal], interests: ["Musica"] };
+  const migrated = { ...legacy, version: 3, prismHistory: [] };
+  assert.deepEqual(parseJourney(legacy), migrated);
+  assert.deepEqual(parseSnapshot({ journey: legacy, revision: 4, updatedAt: step.createdAt }).journey, migrated);
+  assert.deepEqual(parseImport(JSON.stringify({format: "blockrock-nexus", exportedAt: step.createdAt, journey: legacy})), migrated);
+  assert.equal(legacy.version, 2);
+  assert.throws(() => parseJourney({ ...legacy, prismHistory: [reading] }));
+});
+test("lo storico non può essere omesso nella versione 3", () => {
+  const { prismHistory, ...incomplete } = emptyJourney();
+  assert.deepEqual(prismHistory, []);
+  assert.throws(() => parseJourney(incomplete));
+});
+test("lo storico rifiuta letture duplicate, valutazioni e note non valide", () => {
+  assert.throws(() => parseJourney({ ...emptyJourney(), prismHistory: [reading, reading] }));
+  for (const invalid of [
+    { ...reading, values: { ...reading.values, risorse: "guadagno" } },
+    { ...reading, values: { ...reading.values, risorse: 1 } },
+    { ...reading, values: { ...reading.values, punteggio: 100 } },
+    { ...reading, createdAt: "2026-02-30T10:00:00Z" },
+    { ...reading, note: "x".repeat(501) },
+    { ...reading, note: "nota\u0000" },
+    { ...reading, userId: "another-account" },
+  ]) assert.throws(() => parseJourney({ ...emptyJourney(), prismHistory: [invalid] }));
+  assert.doesNotThrow(() => parseJourney({ ...emptyJourney(), prismHistory: [{ ...reading, note: "🌱".repeat(500) }] }));
+});
+test("l'unione aggiunge le letture senza duplicare e rifiuta ID modificati", () => {
+  const current = { ...emptyJourney(), prismHistory: [reading] };
+  const incoming = { ...emptyJourney(), prismHistory: [reading, {...reading, id: "prism-2"}] };
+  const merged = mergeJourney(current, incoming);
+  assert.equal(merged.prismHistory.length, 2);
+  assert.deepEqual(mergeJourney(merged, incoming), merged);
+  assert.throws(() => mergeJourney(current, { ...emptyJourney(), prismHistory: [{...reading, note: "Altra versione"}] }), /stesso ID/);
+  assert.deepEqual(mergeJourney(current, parseJourney({version: 2, paused: false, steps: [], goals: [], interests: []})), current);
+});
+test("il limite dello storico blocca l'aggiunta senza troncare le letture", () => {
+  const full = { ...emptyJourney(), prismHistory: Array.from({length: maxPrismEntries}, (_, i) => ({...reading, id: `prism-${i}`})) };
+  assert.equal(parseJourney(full).prismHistory.length, maxPrismEntries);
+  assert.throws(() => mergeJourney(full, {...emptyJourney(), prismHistory: [{...reading, id: "one-more"}]}));
+  assert.equal(full.prismHistory.length, maxPrismEntries);
 });

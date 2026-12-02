@@ -1,6 +1,6 @@
 # Roadmap di BlockRock
 
-Stato verificato il 29 novembre 2026. La visione di riferimento è in
+Stato aggiornato il 2 dicembre 2026. La visione di riferimento è in
 [visione-prodotto.md](visione-prodotto.md).
 
 | Passaggio | Stato | Risultato e criterio di chiusura |
@@ -12,7 +12,7 @@ Stato verificato il 29 novembre 2026. La visione di riferimento è in
 | Nexus: percorso personale | MVP completato | Passi modificabili e annullabili, interessi, obiettivi personali e di stabilità separati, pausa e ripresa. |
 | Nexus: account e dati | MVP completato | Accesso, recupero, cambio password, cancellazione, isolamento fra account, sincronizzazione con controllo delle revisioni, bozze locali ed esportazione/ripristino. |
 | Gateway personale | Prima anteprima locale | File scelto dalla persona e letto nel browser; collegamento automatico, permessi, analisi del prisma e lettura da Cecchina Hub ancora da realizzare. |
-| Prisma ispirato all'Ikigai | Prima visualizzazione | Quattro dimensioni esplorabili con lettura personale temporanea; storico, collegamento ai dati e analisi delle relazioni ancora da definire. |
+| Prisma ispirato all'Ikigai | Storico disponibile | Salvataggio esplicito, note facoltative, consultazione ed eliminazione con annullamento; esportazione e sincronizzazione dell'account. Collegamento ai dati e analisi delle relazioni ancora da definire. |
 | Nexus sul PC | Attivato | Servizio utente su loopback, avvio al login, pagina e API controllate nel browser. |
 | Accesso privato da altri dispositivi | Preparato; attivazione rimandata | Sincronizzazione verificata con due sessioni browser. L'utente ha scelto di usare per ora il solo PC. Per telefono/altri PC serve l'indirizzo HTTPS del servizio nella rete privata. |
 | Backup automatici fuori dal disco del PC | Da configurare | Destinazione separata, pianificazione, conservazione e prova periodica. Il comando di backup consistente e il test di ripristino con account sono già disponibili. |
@@ -36,18 +36,17 @@ Misure del 28–29/11/2026 con QEMU 10.0 e KVM, 1 vCPU per VM.
 L'avvio del revisore deriva da [llm.asm](https://github.com/alesha-pro/llm.asm)
 (licenza MIT, crediti nel [README](../README.md#crediti)).
 
-## Verifica del primo MVP Nexus
+## Verifica Nexus del 2 dicembre 2026
 
-- 15 test sui dati: validazione, migrazione, esportazione, unione e limiti.
-- 14 test del servizio: account, permessi, sessioni, CSRF, ripristino, scritture
-  concorrenti, recupero e input Unicode.
-- 8 scenari browser: percorso personale, due dispositivi, conflitti, bozze offline,
-  ripristino, account, mobile, storage pieno e due schede.
+- 24 test sui dati: validazione, migrazione, esportazione, unione, limiti e storico.
+- 17 test del servizio: account, isolamento dello storico, sessioni, CSRF,
+  ripristino con letture, scritture concorrenti, recupero e input Unicode.
+- 12 scenari browser: percorso personale, due dispositivi, conflitti, bozze offline,
+  ripristino, account, mobile, storage pieno, due schede e storico del prisma.
 - Compilazione TypeScript/Vite e lint dei file modificati riusciti con Node 22.
 - Installazione ripetuta con `npm ci`; audit npm senza vulnerabilità segnalate.
 
-La verifica automatica è inserita anche nel job CI Nexus. Il suo esito su GitHub
-si potrà controllare dopo il caricamento delle modifiche. Codice Rust e servizi
-GIANO non sono stati modificati da questa consegna.
+La verifica automatica è inserita anche nel job CI Nexus. Codice Rust e servizi
+GIANO non sono stati modificati da questo aggiornamento.
 
 I dettagli di avvio, dati privati e backup sono nella [guida Nexus](../nexus/README.md).

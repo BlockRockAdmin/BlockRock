@@ -19,9 +19,9 @@ telefono.
 - Importare, solo su scelta esplicita, i passi del vecchio prototipo locale.
 - Aprire temporaneamente un file del proprio quadro nel browser, con fonte e data;
   formato e limiti in [gateway personale](../docs/gateway-personale.md).
-- Esplorare nel prisma ispirato all'Ikigai quattro dimensioni e indicare dove
-  si percepisce spazio o pressione. Le scelte sono temporanee, non sono calcolate
-  dai dati e non vengono salvate nell'account.
+- Esplorare nel prisma ispirato all'Ikigai quattro dimensioni, salvare una lettura
+  con nota facoltativa e consultare lo storico privato. Le valutazioni sono scelte
+  dalla persona, senza punteggi dedotti dai dati.
 - Recuperare l'accesso con un codice personale, cambiare password, eliminare l'account.
 
 Un `+1` non è un voto e non modifica capitale o rischio. Nexus non invia ordini
@@ -57,6 +57,31 @@ il percorso, copialo in `~/.config/systemd/user/blockrock-nexus.service`, esegui
 `systemctl --user daemon-reload` e `systemctl --user enable --now blockrock-nexus`.
 Il modello non viene installato automaticamente. L'avvio dopo il riavvio del PC
 senza login richiede la configurazione del linger da parte dell'amministratore.
+
+## Prisma e storico
+
+In «Il mio quadro» scegli come senti le quattro aree e premi «Salva lettura».
+Ogni lettura conserva data, valutazioni e una nota facoltativa di massimo 500
+caratteri. Fino al salvataggio, queste scelte restano una bozza della pagina.
+La nuova lettura parte dalle ultime valutazioni salvate, con una nota vuota;
+puoi registrare la stessa valutazione in momenti diversi. La pausa sospende la
+registrazione di nuove letture ma lascia consultabile lo storico.
+
+Puoi visualizzare una lettura precedente nel grafico o eliminarla con conferma;
+l'ultima modifica può essere annullata. Lo storico ammette fino a 1000 letture:
+raggiunto il limite, occorre esportare e rimuovere quelle che non vuoi conservare.
+Le note e le letture fanno parte del percorso, quindi sono incluse nel backup
+JSON, nella bozza offline e nella sincronizzazione dello stesso servizio Nexus.
+Come gli altri dati del percorso, sono leggibili dall'amministratore del servizio
+e nei suoi backup; non vengono scritte sulla blockchain.
+
+Il formato del percorso passa alla versione 3. Account, bozze e backup in
+versione 2 vengono letti conservando passi, obiettivi, interessi e pausa, con uno
+storico inizialmente vuoto. La lettura non riscrive il database; la prima modifica
+salva il nuovo formato. Un client vecchio non può sovrascrivere uno storico già
+presente con un aggiornamento privo del relativo campo. Dopo l'aggiornamento,
+riavvia il servizio e ricarica le schede aperte di Nexus; i nuovi backup richiedono
+la versione aggiornata dell'applicazione.
 
 ## Più dispositivi: stesso servizio, HTTPS e accesso privato
 

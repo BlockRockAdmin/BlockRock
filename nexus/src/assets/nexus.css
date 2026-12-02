@@ -1105,3 +1105,21 @@ input, textarea { background: #0d0d10; border-color: #4a4a51; color: #f2f2f4; }
 .prism-choices button[aria-pressed="true"] { background: #173926; border-color: #50efa0; color: #c7f9da; }
 .prism-visual-foot, .prism-key, .prism-note { color: #aeb5b2; }
 .sync-dot { background: #50efa0; }
+
+.prism-save { margin-top: 20px; }
+.prism-viewing { margin-top: 20px; padding: 16px; border: 1px solid #50efa0; border-radius: 9px; background: #14251d; }
+.prism-viewing button { margin-top: 12px; }
+.prism-history { margin-top: 34px; padding-top: 28px; border-top: 1px solid var(--line); }
+.prism-history-list, .prism-history-values { list-style: none; padding: 0; margin: 0; }
+.prism-history-entry { padding: 22px 0; border-top: 1px solid var(--line); }
+.prism-history-entry:first-child { border-top: 0; }
+.prism-history-entry time { display: block; font-size: .88rem; font-weight: 600; margin-bottom: 14px; }
+.prism-history-values { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.prism-history-values li { padding: 10px; border: 1px solid #414149; border-radius: 7px; }
+.prism-history-values li.pressione { border-style: dashed; border-color: #ff6683; }
+.prism-history-values li.equilibrio { border-color: #50efa0; }
+.prism-history-values strong, .prism-history-values span { display: block; font-size: .78rem; }
+.prism-history-values span { color: #c1c1ca; margin-top: 4px; }
+.prism-saved-note { white-space: pre-wrap; overflow-wrap: anywhere; margin: 14px 0; color: #d3d3da; }
+.prism-history-entry .button-row { margin-top: 16px; }
+@media (max-width: 720px) { .prism-history-values { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

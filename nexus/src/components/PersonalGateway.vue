@@ -3,6 +3,13 @@ import { ref } from "vue";
 import IkigaiPrism from "./IkigaiPrism.vue";
 import { parseGateway } from "../domain/gateway";
 import type { GatewaySnapshot } from "../domain/gateway";
+import type { Journey } from "../domain/journey";
+
+defineProps<{
+  journey: Journey;
+  canEdit: boolean;
+  change: (update: (value: Journey) => void, announcement: string) => Promise<void>;
+}>();
 
 const snapshot = ref<GatewaySnapshot | null>(null);
 const error = ref("");
@@ -26,7 +33,7 @@ async function choose(event: Event) {
 </script>
 
 <template>
-  <IkigaiPrism />
+  <IkigaiPrism :journey="journey" :can-edit="canEdit" :change="change" />
   <section class="card" aria-labelledby="gateway-title">
     <p class="eyebrow">Il tuo quadro</p>
     <h1 id="gateway-title">Impegni, spese e necessità</h1>

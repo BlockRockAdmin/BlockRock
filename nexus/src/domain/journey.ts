@@ -6,22 +6,37 @@ export type Goal = {
   area: "personal" | "stability";
   done: boolean;
 };
+export type PrismArea = "amore" | "capacita" | "mondo" | "risorse";
+export type PrismFeeling = "non_definito" | "equilibrio" | "pressione";
+export type PrismValues = Record<PrismArea, PrismFeeling>;
+export type PrismEntry = {
+  id: string;
+  createdAt: string;
+  values: PrismValues;
+  note: string;
+};
+export const maxPrismEntries = 1000;
+export const emptyPrismValues = (): PrismValues => ({
+  amore: "non_definito", capacita: "non_definito", mondo: "non_definito", risorse: "non_definito",
+});
 export type Journey = {
-  version: 2;
+  version: 3;
   paused: boolean;
   steps: Step[];
   goals: Goal[];
   interests: string[];
+  prismHistory: PrismEntry[];
 };
 export type Snapshot = { journey: Journey; revision: number; updatedAt: string };
 export const legacyKey = "blockrock.recovery-steps.v1";
 export const maxFileSize = 2_000_000;
 export const emptyJourney = (): Journey => ({
-  version: 2,
+  version: 3,
   paused: false,
   steps: [],
   goals: [],
   interests: [],
+  prismHistory: [],
 });
 export const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 
@@ -36,15 +51,13 @@ function record(value: unknown, keys: string[]): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 function text(value: unknown, max: number, allowEmpty = false, multiline = false): string {
-  const controls = multiline ? /[\u0000-\u0009\u000b-\u001f]/ : /[\u0000-\u001f]/;
   if (
     typeof value !== "string" ||
     [...value].length > max ||
     [...value].some((character) => {
       const code = character.codePointAt(0)!;
-      return code >= 0xd800 && code <= 0xdfff;
+      return (code >= 0xd800 && code <= 0xdfff) || (code < 32 && (!multiline || code !== 10));
     }) ||
-    controls.test(value) ||
     (!allowEmpty && !value.trim())
   )
     throw new Error("Testo vuoto, troppo lungo o non valido.");
@@ -96,19 +109,33 @@ function goal(value: unknown): Goal {
     done: item.done,
   };
 }
+function prismEntry(value: unknown): PrismEntry {
+  const item = record(value, ["id", "createdAt", "values", "note"]);
+  const values = record(item.values, ["amore", "capacita", "mondo", "risorse"]);
+  if (Object.values(values).some((feeling) => !["non_definito", "equilibrio", "pressione"].includes(feeling as string)))
+    throw new Error("Valutazione del prisma non valida.");
+  return {
+    id: id(item.id),
+    createdAt: timestamp(item.createdAt),
+    values: { ...values } as PrismValues,
+    note: text(item.note, 500, true, true),
+  };
+}
 export function parseJourney(value: unknown): Journey {
-  const item = record(value, ["version", "paused", "steps", "goals", "interests"]);
-  if (item.version !== 2 || typeof item.paused !== "boolean")
+  const legacy = !!value && typeof value === "object" && "version" in value && value.version === 2;
+  const item = record(value, ["version", "paused", "steps", "goals", "interests", ...(legacy ? [] : ["prismHistory"])]);
+  if ((item.version !== 2 && item.version !== 3) || typeof item.paused !== "boolean")
     throw new Error("Versione del percorso non supportata.");
   const interests = list(item.interests, 50, (value) => text(value, 60));
   if (new Set(interests.map((value) => value.toLowerCase())).size !== interests.length)
     throw new Error("Interessi duplicati.");
   return {
-    version: 2,
+    version: 3,
     paused: item.paused,
     steps: unique(list(item.steps, 10000, step)),
     goals: unique(list(item.goals, 100, goal)),
     interests,
+    prismHistory: legacy ? [] : unique(list(item.prismHistory, maxPrismEntries, prismEntry)),
   };
 }
 export function parseSnapshot(value: unknown): Snapshot {
@@ -164,6 +191,7 @@ export function mergeJourney(current: Journey, incoming: Journey): Journey {
     ...current,
     steps: merge(current.steps, incoming.steps),
     goals: merge(current.goals, incoming.goals),
+    prismHistory: merge(current.prismHistory, incoming.prismHistory),
     interests: [
       ...new Map(
         [...current.interests, ...incoming.interests].map((value) => [value.toLowerCase(), value]),
