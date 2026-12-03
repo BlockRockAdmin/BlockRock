@@ -38,7 +38,7 @@ fn brau_matches_manifest() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../blockrock-core/tests/fixtures/audit");
     let manifest: Vec<Value> =
         serde_json::from_slice(&fs::read(directory.join("manifest.json")).unwrap()).unwrap();
-    assert_eq!(manifest.len(), 39);
+    assert_eq!(manifest.len(), 41);
 
     for case in manifest {
         let name = case["name"].as_str().unwrap();
@@ -74,7 +74,7 @@ fn brau_matches_manifest() {
             result.blocks
         );
     }
-    println!("Parità host BRAU 39/39");
+    println!("Parità host BRAU 41/41");
 }
 
 #[test]

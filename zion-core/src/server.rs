@@ -13,6 +13,7 @@ use crate::api::rest::{
 };
 use crate::identity::NodeIdentity;
 use crate::monitoring::SharedMetabolicStatus;
+use crate::registration::RegistrationPolicy;
 use crate::storage::ChainStore;
 
 /// Everything the HTTP layer needs. Assembling the server here (instead of
@@ -22,6 +23,7 @@ pub struct ServerContext {
     pub blockchain: Arc<Mutex<Blockchain>>,
     pub identity: NodeIdentity,
     pub store: ChainStore,
+    pub registration_policy: RegistrationPolicy,
     pub sensor_tx: Sender<SensorReading>,
     pub metabolic_status: SharedMetabolicStatus,
     pub tron_service: TronService,
@@ -37,6 +39,7 @@ pub fn build(context: ServerContext) -> Rocket<Build> {
         .manage(context.tron_service)
         .manage(context.identity)
         .manage(context.store)
+        .manage(context.registration_policy)
         .manage(context.block_announcer)
         .mount(
             "/",

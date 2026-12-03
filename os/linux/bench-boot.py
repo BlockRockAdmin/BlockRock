@@ -16,14 +16,12 @@ from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 
 sys.dont_write_bytecode = True
-from checks import (ERRORS, TARGET, Failure, available_port, dump_log, genesis,
-                    get_json, launch, outcome, request, require, shutdown_vm)
+from checks import (ERRORS, TARGET, Failure, authority_key, available_port, dump_log,
+                    get_json, launch, outcome, request, require, shutdown_vm, verify_genesis)
 
 
 ISO = TARGET / "blockrock-os/blockrock-os.iso"
 OVMF = (Path("/usr/share/ovmf/OVMF.fd"), Path("/usr/share/OVMF/OVMF_CODE_4M.fd"))
-# Genesi con autorità blockrock, timestamp 0 e lista di transazioni vuota.
-GENESIS_HASH = "2def27215ea20b194097dda3e4a931a02e04f926bab9f327fd86e8a4f3955e91"
 ISO_LIMIT = 32 * 1024**2
 RAM_LIMIT = 128 * 1024  # KiB
 P95_LIMIT = 5  # s, KVM
@@ -138,9 +136,8 @@ def boot(args, firmware, medium, work, log):
         print(f"  /health HTTP 200 in {elapsed:.3f} s", flush=True)
         blocks = get_json(port, "/blocks")
         require(isinstance(blocks, list) and len(blocks) == 1, "/blocks deve contenere la sola genesi")
-        first = genesis(blocks)
-        require(first["timestamp"] == 0 and first["hash"] == GENESIS_HASH,
-                f"genesi inattesa: {first!r}")
+        first = verify_genesis(blocks, authority_key(log), {})
+        require(get_json(port, "/balances") == [], "genesi di default con conti")
         print(f"  genesi {first['hash']}", flush=True)
         used = sample_memory(process, work, ready)
         shutdown_vm(process, work / "power.in", log)

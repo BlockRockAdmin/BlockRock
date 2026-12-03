@@ -1,6 +1,6 @@
 //! Actual loopback swarms, the real REST admission path and the node's gossip
 //! driver: leaf -> relay -> validator, then the confirmed block comes back.
-use blockrock_core::blockchain::Blockchain;
+use blockrock_core::blockchain::{Blockchain, GenesisConfig};
 use blockrock_core::transaction::Transaction;
 use ed25519_dalek::SigningKey;
 use libp2p::futures::StreamExt;
@@ -25,6 +25,7 @@ use zion_core::network::p2p::{start_p2p_node, CustomEvent};
 use zion_core::network::service::handle_sync_event;
 use zion_core::network::sync::{BlockAnnouncement, SyncRequest};
 use zion_core::network::transactions::TransactionGossip;
+use zion_core::registration::RegistrationPolicy;
 use zion_core::server::{self, ServerContext};
 use zion_core::storage::ChainStore;
 
@@ -144,6 +145,7 @@ impl Node {
             metabolic_status: shared_metabolic_status(),
             tron_service: TronService::new("test-only".into(), "test-only".into()),
             block_announcer: self.blocks.clone(),
+            registration_policy: RegistrationPolicy::default(),
         }))
         .await
         .unwrap()
@@ -165,7 +167,7 @@ impl Node {
     async fn wait_blocks(&self, count: usize) {
         timeout(Duration::from_secs(20), async {
             loop {
-                if self.chain.lock().await.blocks.len() == count {
+                if self.chain.lock().await.blocks().len() == count {
                     break;
                 }
                 sleep(Duration::from_millis(20)).await;
@@ -180,10 +182,18 @@ impl Node {
 async fn a_validator_behind_the_dialling_follower_catches_up_before_accepting_its_next_nonce() {
     let authority = SigningKey::generate(&mut OsRng);
     let alice = SigningKey::generate(&mut OsRng);
-    let mut base = Blockchain::new_single("validator".into());
-    base.register_authority("validator", authority.verifying_key());
+    let base = Blockchain::new(
+        GenesisConfig::new(
+            "validator".into(),
+            HashMap::from([("validator".into(), authority.verifying_key())]),
+            HashMap::from([
+                ("Alice".into(), (alice.verifying_key(), 100)),
+                ("Bob".into(), (authority.verifying_key(), 50)),
+            ]),
+        )
+        .unwrap(),
+    );
     let mut newer = base.clone();
-    newer.add_public_key("Alice", alice.verifying_key());
     newer
         .add_block(
             vec![Transaction::new(
@@ -217,7 +227,7 @@ async fn a_validator_behind_the_dialling_follower_catches_up_before_accepting_it
     // Only the newer follower initiates this connection.
     leaf.connect_to(&author).await;
     author.wait_pending(1).await;
-    assert_eq!(author.chain.lock().await.blocks.len(), 2);
+    assert_eq!(author.chain.lock().await.blocks().len(), 2);
     assert_eq!(
         ledger::seal_pending(
             &author.chain,
@@ -240,15 +250,20 @@ async fn a_validator_behind_the_dialling_follower_catches_up_before_accepting_it
 async fn rest_on_a_non_validator_reaches_a_validator_through_a_relay_and_is_confirmed_once() {
     let authority = SigningKey::generate(&mut OsRng);
     let alice = SigningKey::generate(&mut OsRng);
-    let mut base = Blockchain::new_single("validator".into());
-    base.register_authority("validator", authority.verifying_key());
+    let base = Blockchain::new(
+        GenesisConfig::new(
+            "validator".into(),
+            HashMap::from([("validator".into(), authority.verifying_key())]),
+            HashMap::from([
+                ("Alice".into(), (alice.verifying_key(), 100)),
+                ("Bob".into(), (authority.verifying_key(), 50)),
+            ]),
+        )
+        .unwrap(),
+    );
     let author = Node::start(base.clone(), "validator", authority).await;
     let relay = Node::start(base.clone(), "relay", SigningKey::generate(&mut OsRng)).await;
     let leaf = Node::start(base, "leaf", SigningKey::generate(&mut OsRng)).await;
-    leaf.chain
-        .lock()
-        .await
-        .add_public_key("Alice", alice.verifying_key());
     let client = leaf.rest().await;
     // Queued before any peer is connected: connection backfill must work too.
     for nonce in 0..3 {
@@ -290,16 +305,16 @@ async fn rest_on_a_non_validator_reaches_a_validator_through_a_relay_and_is_conf
         assert_eq!(chain.balance_of("Alice"), 70);
         assert_eq!(chain.balance_of("Bob"), 80);
         assert_eq!(chain.next_nonce("Alice"), 3);
-        assert_eq!(chain.blocks[1].transactions.len(), 3);
+        assert_eq!(chain.blocks()[1].transactions.len(), 3);
         assert!(chain.validate_chain());
         let stored = node
             .store
-            .load_or_create("validator", HashMap::new())
+            .load_or_create(chain.genesis_config().clone())
             .unwrap();
-        assert_eq!(stored.blocks.len(), 2);
+        assert_eq!(stored.blocks().len(), 2);
     }
     sleep(Duration::from_millis(200)).await;
-    assert_eq!(author.chain.lock().await.blocks.len(), 2);
+    assert_eq!(author.chain.lock().await.blocks().len(), 2);
 
     // A cyclic topology now has two possible paths. The same transfer still
     // enters the validator's batch exactly once.
@@ -338,7 +353,7 @@ async fn rest_on_a_non_validator_reaches_a_validator_through_a_relay_and_is_conf
         assert_eq!(chain.balance_of("Alice"), 60);
         assert_eq!(chain.balance_of("Bob"), 90);
         assert_eq!(chain.next_nonce("Alice"), 4);
-        assert_eq!(chain.blocks[2].transactions.len(), 1);
+        assert_eq!(chain.blocks()[2].transactions.len(), 1);
     }
 
     // Lose the block notification deliberately. A receipt cannot suppress

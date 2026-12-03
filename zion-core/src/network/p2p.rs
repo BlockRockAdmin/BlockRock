@@ -13,8 +13,8 @@ use super::sync::{SyncRequest, SyncResponse};
 use super::transactions::{TransactionAnnouncement, TransactionResponse};
 
 /// Application protocol carried over libp2p request-response.
-pub const SYNC_PROTOCOL: &str = "/blockrock/sync/1.0.0";
-pub const TRANSACTION_PROTOCOL: &str = "/blockrock/transactions/1.0.0";
+pub const SYNC_PROTOCOL: &str = "/blockrock/sync/2.0.0";
+pub const TRANSACTION_PROTOCOL: &str = "/blockrock/transactions/2.0.0";
 
 /// Peers that go quiet are kept around long enough to answer a sync request.
 const IDLE_CONNECTION_TIMEOUT: Duration = Duration::from_secs(60);

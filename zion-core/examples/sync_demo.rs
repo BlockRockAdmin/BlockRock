@@ -5,7 +5,7 @@
 //! cargo run --example sync_demo
 //! ```
 
-use blockrock_core::blockchain::Blockchain;
+use blockrock_core::blockchain::{Blockchain, GenesisConfig};
 use blockrock_core::transaction::Transaction;
 use ed25519_dalek::SigningKey;
 use libp2p::futures::StreamExt;
@@ -13,6 +13,7 @@ use libp2p::multiaddr::Protocol;
 use libp2p::swarm::SwarmEvent;
 use libp2p::{Multiaddr, Swarm};
 use rand::rngs::OsRng;
+use std::collections::HashMap;
 use std::error::Error;
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,7 +21,7 @@ use tokio::sync::Mutex;
 use tokio::time::timeout;
 use zion_core::network::p2p::{start_p2p_node, CustomEvent, MyBehaviour};
 use zion_core::network::service::handle_sync_event;
-use zion_core::network::sync::{announcement_of, SyncRequest};
+use zion_core::network::sync::{BlockAnnouncement, SyncRequest};
 
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -30,18 +31,26 @@ type SharedChain = Arc<Mutex<Blockchain>>;
 async fn main() -> Result<(), Box<dyn Error>> {
     tracing_subscriber::fmt::init();
 
-    // Una rete a singola autorità: entrambi i nodi si fidano della stessa
-    // chiave, ma solo il primo conosce Alice.
+    // Entrambi i nodi partono dalla stessa genesi fidata.
     let authority = SigningKey::generate(&mut OsRng);
     let alice = SigningKey::generate(&mut OsRng);
 
-    let mut author = Blockchain::new_single("blockrock".to_string());
-    author.register_authority("blockrock", authority.verifying_key());
-    author.add_public_key("Alice", alice.verifying_key());
+    let genesis = GenesisConfig::new(
+        "blockrock".into(),
+        HashMap::from([("blockrock".into(), authority.verifying_key())]),
+        HashMap::from([
+            ("Alice".into(), (alice.verifying_key(), 100)),
+            ("Bob".into(), (alice.verifying_key(), 50)),
+            ("Charlie".into(), (alice.verifying_key(), 30)),
+        ]),
+    )
+    .unwrap();
+    let mut author = Blockchain::new(genesis.clone());
+    let follower = Blockchain::new(genesis);
     author.add_block(
         vec![Transaction::new(
-            "Alice".to_string(),
-            "Bob".to_string(),
+            "Alice".into(),
+            "Bob".into(),
             30,
             0,
             &alice,
@@ -49,18 +58,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
         "blockrock",
         &authority,
     )?;
-
-    let mut follower = Blockchain::new_single("blockrock".to_string());
-    follower.register_authority("blockrock", authority.verifying_key());
-    println!(
-        "genesis condiviso: {}",
-        author.genesis_hash().unwrap_or_default()
-    );
-    println!(
-        "prima: nodo1 {} blocchi, nodo2 {} blocchi",
-        author.blocks.len(),
-        follower.blocks.len()
-    );
 
     let author_chain: SharedChain = Arc::new(Mutex::new(author));
     let follower_chain: SharedChain = Arc::new(Mutex::new(follower));
@@ -101,8 +98,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
             "blockrock",
             &authority,
         )?;
-        let block = author.blocks.last().unwrap().clone();
-        announcement_of(&author, block)
+        let block = author.blocks().last().unwrap().clone();
+        BlockAnnouncement { block }
     };
     author_swarm
         .behaviour_mut()
@@ -124,7 +121,7 @@ async fn report(stage: &str, chain: &SharedChain) {
     println!(
         "{}: nodo2 ha {} blocchi, Alice {}, Bob {}, Charlie {} (catena valida: {})",
         stage,
-        chain.blocks.len(),
+        chain.blocks().len(),
         chain.balance_of("Alice"),
         chain.balance_of("Bob"),
         chain.balance_of("Charlie"),
@@ -161,7 +158,7 @@ async fn pump_until(
 
     timeout(PATIENCE, async {
         loop {
-            if follower_chain.lock().await.blocks.len() >= target {
+            if follower_chain.lock().await.blocks().len() >= target {
                 return;
             }
             tokio::select! {

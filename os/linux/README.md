@@ -21,7 +21,7 @@ Il test di persistenza crea un disco temporaneo da 256 MiB con `/usr/sbin/mkfs.e
 
 Il test P2P esegue tre prove con un’autorità A e un seguace B. Le seconde NIC virtio condividono un link Ethernet QEMU su un socket TCP in loopback, con IP guest `10.10.0.1/24` e `10.10.0.2/24`. Prima di avviare B, A conferma due trasferimenti firmati dalla stessa Alice. Il test misura il recupero dello storico via `GetChain` entro 30 secondi dall’avvio di B e la replica del terzo trasferimento entro 15 secondi dall’invio REST ad A. Confronta i blocchi, verifica saldi, nonce e unicità delle transazioni e cerca nelle seriali la scoperta mDNS, l’adozione della catena, l’annuncio del nuovo blocco e l’avvio di B come seguace.
 
-Il test compila `os_fixture` con Cargo offline e aggiunge un piccolo archivio cpio all’initramfs di ciascuna VM. La chiave privata di A è in un file temporaneo nella sua immagine. B parte dalla stessa genesi con la sola A nel set PoA e con la sua chiave pubblica già registrata.
+Il test P2P compila `os_fixture` con Cargo offline per preparare il seed PoA di A. Gli overlay cpio di prova configurano la stessa genesi su A e B. Solo A riceve il seed PoA. Nei collaudi ext4 e P2P Alice e Bob nascono con le proprie chiavi e saldi 100 e 50, così i blocchi misurati contengono i trasferimenti. Le chiavi private di Alice e Bob restano sull’host e gli overlay contengono la loro allocazione pubblica. Il collaudo tenta anche una registrazione concorrente di Alice e richiede HTTP 409.
 
 ## ISO avviabile e benchmark
 
@@ -56,6 +56,6 @@ Kernel Debian 6.12.118, nodo release, QEMU 10.0 con KVM, 1 vCPU e 256 MiB.
 
 ISO ibrida: 25.944.064 byte (24,7 MiB). La RAM a riposo è `MemTotal - MemAvailable` letta nel guest 30 s dopo il primo `200`. Con un disco IDE emulato (`ide-hd`) al posto di virtio, firmware e GRUB aggiungono circa 3,5 s: UEFI da disco arrivava a 5,7 s. Per questo il banco usa virtio, come le VM reali. L'ISO contiene `init-iso`, un involucro dell'init che risponde solo alla misura della RAM su una terza seriale: va tolto in un'immagine di produzione.
 
-Initramfs: circa 8,8 MB (8,4 MiB), nodo incluso (17,9 MB prima della compressione). La genesi è deterministica: stesso hash sull'host e nelle VM.
+Initramfs: circa 8,8 MB (8,4 MiB), nodo incluso (17,9 MB prima della compressione). A configurazione identica la genesi è riproducibile. A ogni avvio effimero i collaudi ricalcolano l’hash usando la chiave PoA pubblica osservata sul log.
 
-**Limite noto del nodo, non di questa immagine.** La genesi assegna saldi a conti di prova senza chiave (`Alice`, `Bob`, `Charlie`, `Node1`). Il primo `POST /accounts` con quel nome lega la chiave e può spendere il saldo. Va bene per i collaudi, non per un nodo esposto in rete.
+L’immagine parte con una sola autorità locale e zero conti. I saldi delle prove vengono impostati dagli overlay. Un vecchio archivio su disco richiede un nuovo `CHAIN_PATH`.

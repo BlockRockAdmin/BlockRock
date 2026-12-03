@@ -28,6 +28,20 @@
     "block_index": null
   },
   {
+    "name": "registration",
+    "brau": "registration.brau",
+    "profile": "profile.json",
+    "outcome": "ok",
+    "block_index": null
+  },
+  {
+    "name": "legacy-transfer",
+    "brau": "legacy-transfer.brau",
+    "profile": "profile-legacy.json",
+    "outcome": "ok",
+    "block_index": null
+  },
+  {
     "name": "wrong-index",
     "brau": "wrong-index.brau",
     "profile": "profile.json",

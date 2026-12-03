@@ -1,106 +1,119 @@
-//! Un peer puo' farsi eleggere autorita' su un nodo che non lo conosce?
-
-use blockrock_core::blockchain::Blockchain;
+use blockrock_core::block::Block;
+use blockrock_core::blockchain::{Blockchain, ChainError, GenesisConfig};
 use blockrock_core::transaction::Transaction;
 use ed25519_dalek::SigningKey;
-use rand::rngs::OsRng;
-use std::collections::HashMap;
-use zion_core::network::sync::{apply_announcement, BlockAnnouncement};
+use serde_json::json;
+use zion_core::network::sync::{
+    apply_announcement, apply_snapshot, snapshot_of, BlockAnnouncement, BlockOutcome, ChainSnapshot,
+};
 
-/// Una catena come quella di un nodo onesto: una sola autorita', Alice.
 fn honest_chain() -> (Blockchain, SigningKey) {
-    let alice = SigningKey::generate(&mut OsRng);
-    let mut chain = Blockchain::new_single("alice".to_string());
-    chain.register_authority("alice", alice.verifying_key());
+    let alice = SigningKey::from_bytes(&[1; 32]);
+    let chain =
+        Blockchain::new(GenesisConfig::single("alice".into(), alice.verifying_key()).unwrap());
     (chain, alice)
 }
 
 #[test]
-fn a_rejected_block_leaves_no_trace() {
-    let (mut chain, _alice) = honest_chain();
-    let mallory = SigningKey::generate(&mut OsRng);
-
-    // Mallory si costruisce una catena e ne annuncia un blocco, allegando la
-    // propria chiave fra i conti.
-    let mut theirs = Blockchain::new_single("mallory".to_string());
-    theirs.register_authority("mallory", mallory.verifying_key());
-    theirs.add_block(Vec::new(), "mallory", &mallory).unwrap();
-    let block = theirs.blocks.last().unwrap().clone();
-
-    let mut accounts = HashMap::new();
-    accounts.insert("mallory".to_string(), mallory.verifying_key());
-
-    let outcome = apply_announcement(&mut chain, BlockAnnouncement { block, accounts });
-    assert!(outcome.is_err(), "il blocco deve essere rifiutato");
-
-    // Il rifiuto non deve lasciare niente dietro di se'.
-    assert!(
-        chain.public_key("mallory").is_none(),
-        "un blocco rifiutato non deve insegnarci la chiave di chi l'ha mandato"
+fn an_untrusted_peer_cannot_supply_an_authority_for_its_blocks() {
+    let (mut chain, _) = honest_chain();
+    let mallory = SigningKey::from_bytes(&[2; 32]);
+    let mut blocks = chain.get_blocks();
+    let block = Block::sealed(
+        1,
+        vec![],
+        blocks[0].hash.clone(),
+        "mallory".into(),
+        &mallory,
     );
-    assert!(
-        !chain.authorities.contains("mallory"),
-        "un blocco rifiutato non deve promuovere chi l'ha mandato ad autorita'"
+    blocks.push(block.clone());
+    let expected = ChainError::UnauthorizedAuthority("mallory".into());
+    assert_eq!(
+        apply_announcement(&mut chain, BlockAnnouncement { block }),
+        Err(expected.clone())
     );
-    assert!(
-        chain
-            .clone()
-            .add_block(Vec::new(), "mallory", &mallory)
-            .is_err(),
-        "e mallory non deve poter sigillare sulla nostra catena"
+    assert_eq!(
+        apply_snapshot(
+            &mut chain,
+            ChainSnapshot {
+                blocks: blocks.clone()
+            }
+        ),
+        Err(expected)
     );
+    let legacy = json!({
+        "blocks": blocks,
+        "accounts": {"mallory": mallory.verifying_key()},
+        "authorities": ["mallory"],
+    });
+    assert!(serde_json::from_value::<ChainSnapshot>(legacy).is_err());
+    assert_eq!(chain.blocks().len(), 1);
+    assert_eq!(chain.public_key("mallory"), None);
+    assert_eq!(chain.authority_key("mallory"), None);
 }
 
 #[test]
-fn an_announcement_cannot_squat_names_the_block_never_mentions() {
-    // Un blocco valido, rilanciato da chiunque, non deve poter occupare nomi
-    // che nel blocco non compaiono.
+fn a_block_announcement_cannot_attach_account_keys() {
     let (mut chain, alice) = honest_chain();
-    let mut author = chain.clone();
-    author.add_block(Vec::new(), "alice", &alice).unwrap();
-    let block = author.blocks.last().unwrap().clone();
-
-    let intruder = SigningKey::generate(&mut OsRng);
-    let mut accounts = HashMap::new();
-    accounts.insert("termometro".to_string(), intruder.verifying_key());
-
-    apply_announcement(&mut chain, BlockAnnouncement { block, accounts })
-        .expect("il blocco e' valido e va accettato");
-
-    assert!(
-        chain.public_key("termometro").is_none(),
-        "il blocco non nomina 'termometro': il nome deve restare libero"
+    let intruder = SigningKey::from_bytes(&[2; 32]);
+    let block = Block::sealed(
+        1,
+        vec![],
+        chain.blocks()[0].hash.clone(),
+        "alice".into(),
+        &alice,
     );
+    let injected = json!({"block": block, "accounts": {"termometro": intruder.verifying_key()}});
+    assert!(serde_json::from_value::<BlockAnnouncement>(injected).is_err());
+
+    let forged = Transaction::new("termometro".into(), "termometro".into(), 0, 0, &intruder);
+    let block = Block::sealed(
+        1,
+        vec![forged],
+        chain.blocks()[0].hash.clone(),
+        "alice".into(),
+        &alice,
+    );
+    assert!(apply_announcement(&mut chain, BlockAnnouncement { block }).is_err());
+    assert_eq!(chain.public_key("termometro"), None);
 }
 
 #[test]
-fn the_sender_key_of_a_valid_block_is_still_learned() {
-    // La stretta non deve rompere il caso legittimo: le chiavi dei mittenti
-    // delle transazioni contenute nel blocco servono davvero.
+fn a_sealed_registration_is_applied_by_both_live_sync_and_snapshot_replay() {
     let (mut chain, alice) = honest_chain();
-    let sensor = SigningKey::generate(&mut OsRng);
-
+    let sensor = SigningKey::from_bytes(&[3; 32]);
     let mut author = chain.clone();
-    author.add_public_key("termometro", sensor.verifying_key());
+    let mut follower = chain.clone();
+    let registration = Transaction::registration("termometro".into(), &sensor);
+
+    author
+        .add_block(vec![registration], "alice", &alice)
+        .unwrap();
     let reading = Transaction::new_with_payload(
-        "termometro".to_string(),
-        "termometro".to_string(),
+        "termometro".into(),
+        "termometro".into(),
         0,
         0,
-        Some("22.5".to_string()),
+        Some("22.5".into()),
         &sensor,
     );
     author.add_block(vec![reading], "alice", &alice).unwrap();
-    let block = author.blocks.last().unwrap().clone();
 
-    let mut accounts = HashMap::new();
-    accounts.insert("termometro".to_string(), sensor.verifying_key());
-
-    apply_announcement(&mut chain, BlockAnnouncement { block, accounts })
-        .expect("un blocco valido con una lettura dentro va accettato");
-
-    assert!(
-        chain.public_key("termometro").is_some(),
-        "la chiave del mittente serve a verificare la transazione"
-    );
+    for block in &author.blocks()[1..] {
+        assert_eq!(
+            apply_announcement(
+                &mut chain,
+                BlockAnnouncement {
+                    block: block.clone()
+                }
+            ),
+            Ok(BlockOutcome::Appended)
+        );
+    }
+    assert!(apply_snapshot(&mut follower, snapshot_of(&author)).unwrap());
+    assert_eq!(chain.blocks(), follower.blocks());
+    for node in [chain, follower] {
+        assert_eq!(node.public_key("termometro"), Some(&sensor.verifying_key()));
+        assert_eq!(node.next_nonce("termometro"), 1);
+    }
 }

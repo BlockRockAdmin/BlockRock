@@ -1,7 +1,7 @@
 //! Two real swarms over loopback TCP: a node that is behind catches up, then
 //! follows the announcements of the node that seals blocks.
 
-use blockrock_core::blockchain::Blockchain;
+use blockrock_core::blockchain::{Blockchain, GenesisConfig};
 use blockrock_core::transaction::Transaction;
 use ed25519_dalek::SigningKey;
 use libp2p::futures::StreamExt;
@@ -9,13 +9,14 @@ use libp2p::multiaddr::Protocol;
 use libp2p::swarm::SwarmEvent;
 use libp2p::{Multiaddr, Swarm};
 use rand::rngs::OsRng;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
 use tokio::time::timeout;
 use zion_core::network::p2p::{start_p2p_node, CustomEvent, MyBehaviour};
 use zion_core::network::service::handle_sync_event;
-use zion_core::network::sync::{announcement_of, SyncRequest};
+use zion_core::network::sync::{BlockAnnouncement, SyncRequest};
 
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -53,7 +54,7 @@ async fn pump_until(
 
     timeout(PATIENCE, async {
         loop {
-            if follower_chain.lock().await.blocks.len() >= target {
+            if follower_chain.lock().await.blocks().len() >= target {
                 return true;
             }
             tokio::select! {
@@ -79,14 +80,19 @@ async fn a_node_catches_up_and_then_follows_new_blocks() {
     let authority = SigningKey::generate(&mut OsRng);
     let alice = SigningKey::generate(&mut OsRng);
 
-    // Both nodes trust the same authority; only the author knows Alice.
-    let mut author_chain = Blockchain::new_single("blockrock".to_string());
-    author_chain.register_authority("blockrock", authority.verifying_key());
-    author_chain.add_public_key("Alice", alice.verifying_key());
-
-    let mut follower_chain = Blockchain::new_single("blockrock".to_string());
-    follower_chain.register_authority("blockrock", authority.verifying_key());
-    assert_eq!(author_chain.genesis_hash(), follower_chain.genesis_hash());
+    // Both nodes start from the same trusted genesis.
+    let genesis = GenesisConfig::new(
+        "blockrock".into(),
+        HashMap::from([("blockrock".into(), authority.verifying_key())]),
+        HashMap::from([
+            ("Alice".into(), (alice.verifying_key(), 100)),
+            ("Bob".into(), (alice.verifying_key(), 50)),
+            ("Charlie".into(), (alice.verifying_key(), 30)),
+        ]),
+    )
+    .unwrap();
+    let mut author_chain = Blockchain::new(genesis.clone());
+    let follower_chain = Blockchain::new(genesis);
 
     author_chain
         .add_block(
@@ -131,10 +137,10 @@ async fn a_node_catches_up_and_then_follows_new_blocks() {
 
     {
         let follower = follower_chain.lock().await;
-        assert_eq!(follower.blocks.len(), 2);
+        assert_eq!(follower.blocks().len(), 2);
         assert_eq!(follower.balance_of("Alice"), 70);
         assert_eq!(follower.balance_of("Bob"), 80);
-        // The sender key travelled with the chain, so the block verifies.
+        // The genesis key verifies the transfer on both nodes.
         assert_eq!(follower.public_key("Alice"), Some(&alice.verifying_key()));
         assert!(follower.validate_chain());
     }
@@ -155,8 +161,8 @@ async fn a_node_catches_up_and_then_follows_new_blocks() {
                 &authority,
             )
             .unwrap();
-        let block = author.blocks.last().unwrap().clone();
-        announcement_of(&author, block)
+        let block = author.blocks().last().unwrap().clone();
+        BlockAnnouncement { block }
     };
     author_swarm
         .behaviour_mut()
@@ -174,7 +180,7 @@ async fn a_node_catches_up_and_then_follows_new_blocks() {
     );
 
     let follower = follower_chain.lock().await;
-    assert_eq!(follower.blocks.len(), 3);
+    assert_eq!(follower.blocks().len(), 3);
     assert_eq!(follower.balance_of("Alice"), 50);
     assert_eq!(follower.balance_of("Charlie"), 50);
     assert_eq!(follower.next_nonce("Alice"), 2);

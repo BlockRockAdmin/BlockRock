@@ -131,6 +131,40 @@ di `ed25519-dalek` 2.1.1. La genesi è esente dal controllo di autorità e
 sigillo. L’hash atteso da profilo vincola comunque i campi della genesi che
 entrano nel suo hash, con il controllo degli ID per le eventuali transazioni.
 
+## Genesi configurata e registrazioni
+
+Il nodo costruisce il payload del record di genesi da SHA-256 della
+configurazione canonica, in hex minuscolo. La preimmagine è:
+
+```text
+b"blockrock.genesis.v1"
+|| nome(radice_PoA)
+|| conteggio_autorità_u64_le
+|| (nome(autorità) || chiave_PoA_raw_32)*
+|| conteggio_conti_u64_le
+|| (nome(conto) || chiave_conto_raw_32 || importo_u64_le)*
+```
+
+`nome(x)` codifica la lunghezza in byte UTF-8 come `u64` little-endian e
+poi i byte del nome. Entrambe le mappe sono ordinate lessicograficamente
+sui byte UTF-8 del nome. Il blocco 0 ha timestamp 0 e contiene questo unico
+record, con mittente e destinatario `Genesis`, importo e nonce zero, firma
+assente e payload pari al digest. Il nodo confronta l’intero blocco con
+quello ricostruito localmente e lascia invariati saldi, nonce e indice
+quando incontra il record.
+
+Per una registrazione, il mittente è il nome nuovo, il destinatario è
+`Registry`, importo e nonce sono zero e il payload è
+`register:v1:<chiave pubblica Ed25519 in hex minuscolo>`. Il client firma
+i byte canonici della transazione con la chiave corrispondente. Il blocco
+PoA approva il legame, con saldo iniziale zero e nonce di spesa iniziale zero.
+
+Entrambi i record usano il layout BRAU v1. Il revisore verifica come sempre
+gli ID, i link, la genesi da profilo e i sigilli. Il nodo è responsabile
+della ricostruzione del digest dalla configurazione fidata, della prova
+di possesso e del replay dei conti. Un export legacy resta verificabile
+con il proprio profilo.
+
 ## Esito e priorità degli errori
 
 Il revisore controlla prima dimensione dell’input e intestazione. Poi, per
@@ -211,7 +245,8 @@ Il [file dei byte di consenso](../blockrock-core/tests/fixtures/audit/consensus.
 abbina il nome del caso e l’indice del blocco al preimage, all’hash, al
 messaggio del sigillo e al sigillo, in hex. Per ciascuna transazione riporta
 messaggio firmato, ID e firma opzionale. Le firme usano seed di test da 32 byte
-ripetuti (`01` per `validator-a`, `02` per `validator-b`, `03` per `Alice`).
+ripetuti (`01` per `validator-a`, `02` per `validator-b`, `03` per `Alice`,
+`04` per `Bob` e `05` per `Nuovo`).
 La genesi ha timestamp 0. Gli altri blocchi usano `1700000000 + indice`.
 
 ## Appendice · Profilo binario BRPF v1

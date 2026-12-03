@@ -59,35 +59,25 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let identity =
         NodeIdentity::load_or_create(config.authority_name.clone(), &config.authority_key_path)?;
 
-    // Carica la catena da disco, o ne crea una nuova al primo avvio.
-    // Le autorità iniziali da env INITIAL_AUTHORITIES sono usate solo
-    // quando la catena viene creata per la prima volta.
+    let genesis = config.genesis(identity.signing_key.verifying_key())?;
     let store = ChainStore::new(config.chain_path.clone());
-    let mut chain = store.load_or_create(&identity.name, config.initial_authorities.clone())?;
-
-    // Registriamo la nostra chiave solo se la catena dice gia' che questo nome
-    // puo' sigillare: su una catena appena creata e' cosi' per costruzione, su
-    // una adottata dai peer lo e' solo se siamo davvero nel set. Registrarsi
-    // comunque, come si faceva prima, significava auto-eleggersi: il nodo
-    // sigillava un fork locale che la rete poi rifiutava, e i suoi client
-    // vedevano una catena che non esiste per nessun altro.
-    let is_authority = chain.authorities.contains(&identity.name);
-    if is_authority {
-        chain.register_authority(&identity.name, identity.signing_key.verifying_key());
-    } else {
-        warn!(
-            "'{}' non e' fra le autorita' di questa catena: il nodo valida e \
-             sincronizza, ma non sigilla blocchi",
-            identity.name
-        );
+    let chain = store.load_or_create(genesis).map_err(|error| {
+        format!(
+            "impossibile caricare CHAIN_PATH {}: {error}",
+            store.path().display()
+        )
+    })?;
+    let is_authority = chain.authority_key(&identity.name).is_some();
+    if !is_authority {
+        warn!("'{}' valida e sincronizza come seguace", identity.name);
     }
-    chain
-        .validate()
-        .map_err(|e| format!("catena non valida su disco: {}", e))?;
+    for (name, key) in chain.genesis_config().authorities() {
+        info!("autorità PoA {name}: {}", hex::encode(key.as_bytes()));
+    }
     store.save(&chain)?;
     println!(
         "Chain: {} blocchi da {} (autorità: {})",
-        chain.blocks.len(),
+        chain.blocks().len(),
         store.path().display(),
         identity.name
     );
@@ -145,7 +135,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut swarm = start_p2p_node().await?;
     let mut connected: HashSet<PeerId> = HashSet::new();
     let mut greeted: HashSet<PeerId> = HashSet::new();
-    let mut transaction_gossip = TransactionGossip::default();
+    let mut transaction_gossip = TransactionGossip::new(config.registration_policy.clone());
     let mut gossip_tick = tokio::time::interval(GOSSIP_INTERVAL);
     gossip_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -166,6 +156,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         metabolic_status,
         tron_service,
         block_announcer: block_tx,
+        registration_policy: config.registration_policy,
     });
 
     // Avvia server gRPC. Il canale gli dice quando smettere di servire: senza

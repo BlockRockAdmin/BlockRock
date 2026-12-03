@@ -1,12 +1,13 @@
 use blockrock_core::{
     block::Block,
-    blockchain::{Blockchain, MINT_ACCOUNT},
+    blockchain::{Blockchain, ChainError},
     mempool::MAX_MEMPOOL_BYTES,
     transaction::{Amount, Transaction},
 };
 use ed25519_dalek::{Signature, VerifyingKey};
 use reqwest::Client;
 use rocket::http::{Header, Status};
+use rocket::request::{FromRequest, Outcome};
 use rocket::response::stream::{Event, EventStream};
 use rocket::response::Responder;
 use rocket::serde::json::Json;
@@ -22,6 +23,7 @@ use crate::identity::NodeIdentity;
 use crate::ledger::{self, SubmitError};
 use crate::monitoring::{MetabolicStatus, SharedMetabolicStatus};
 use crate::network::sync::BlockAnnouncement;
+use crate::registration::RegistrationPolicy;
 use crate::storage::ChainStore;
 
 /// Blocks sealed by this node are handed to the P2P loop, which pushes them to
@@ -100,7 +102,7 @@ fn bad_request(message: impl fmt::Display) -> ApiFailure {
 #[get("/blocks", format = "json")]
 pub async fn get_blocks(state: &State<Arc<Mutex<Blockchain>>>) -> Json<Vec<Block>> {
     let blockchain = state.lock().await;
-    Json(blockchain.blocks.clone())
+    Json(blockchain.get_blocks())
 }
 
 #[get("/balances", format = "json")]
@@ -166,11 +168,37 @@ async fn queue_and_maybe_seal(
     store: &State<ChainStore>,
     announcer: &State<BlockAnnouncer>,
 ) -> Result<usize, ApiFailure> {
-    match ledger::submit(transaction, state, identity, store, announcer).await {
-        Ok(queued) => Ok(queued.pending),
-        Err(SubmitError::Rejected(message)) => Err(bad_request(message)),
-        Err(SubmitError::Busy(message)) => Err(too_many_requests(message)),
-        Err(SubmitError::Internal(message)) => Err(failure(Status::InternalServerError, message)),
+    ledger::submit(transaction, state, identity, store, announcer)
+        .await
+        .map(|queued| queued.pending)
+        .map_err(|error| match error {
+            SubmitError::Rejected(ChainError::DuplicateTransaction(_)) => bad_request(error),
+            _ => submit_failure(error),
+        })
+}
+
+fn submit_failure(error: SubmitError) -> ApiFailure {
+    match error {
+        SubmitError::Rejected(ChainError::AccountAlreadyRegistered(_))
+        | SubmitError::Rejected(ChainError::DuplicateTransaction(_)) => {
+            failure(Status::Conflict, error)
+        }
+        SubmitError::Rejected(_) | SubmitError::RegistrationEndpoint => bad_request(error),
+        SubmitError::Busy(message) => too_many_requests(message),
+        SubmitError::Internal(message) => failure(Status::InternalServerError, message),
+    }
+}
+
+pub struct AdminHeader<'a>(Option<&'a str>);
+
+#[rocket::async_trait]
+impl<'r> FromRequest<'r> for AdminHeader<'r> {
+    type Error = ();
+
+    async fn from_request(request: &'r Request<'_>) -> Outcome<Self, Self::Error> {
+        let mut values = request.headers().get("X-BlockRock-Admin");
+        let value = values.next().filter(|_| values.next().is_none());
+        Outcome::Success(Self(value))
     }
 }
 
@@ -179,6 +207,7 @@ pub struct RegisterAccount {
     pub name: String,
     /// Hex-encoded ed25519 public key, 32 bytes.
     pub public_key: String,
+    pub signature: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -190,42 +219,37 @@ pub struct AccountState {
     pub public_key: Option<String>,
 }
 
-/// Registers the public key transactions from `name` are verified against.
-/// First registration wins: rebinding an existing name is refused.
+/// Queues a signed registration. The account appears once an authority seals it.
 #[post("/accounts", format = "json", data = "<registration>")]
 pub async fn register_account(
     registration: Json<RegisterAccount>,
+    admin: AdminHeader<'_>,
+    policy: &State<RegistrationPolicy>,
     state: &State<Arc<Mutex<Blockchain>>>,
+    identity: &State<NodeIdentity>,
     store: &State<ChainStore>,
-) -> Result<Json<AccountState>, ApiFailure> {
+    announcer: &State<BlockAnnouncer>,
+) -> Result<(Status, Json<TransactionAccepted>), ApiFailure> {
+    if !policy.allows_request(admin.0) {
+        return Err(failure(
+            Status::Forbidden,
+            "account registration is closed or requires an admin token",
+        ));
+    }
     let registration = registration.into_inner();
-    if registration.name == MINT_ACCOUNT {
-        return Err(bad_request(format!(
-            "'{}' is reserved by the node",
-            MINT_ACCOUNT
-        )));
-    }
     let public_key = decode_public_key(&registration.public_key)?;
-
-    let mut blockchain = state.lock().await;
-    if let Some(existing) = blockchain.public_key(&registration.name) {
-        if existing != &public_key {
-            return Err(failure(
-                Status::Conflict,
-                format!("'{}' is already bound to another key", registration.name),
-            ));
-        }
-    }
-
-    blockchain.add_public_key(&registration.name, public_key);
-    store.save(&blockchain).map_err(|error| {
-        failure(
-            Status::InternalServerError,
-            format!("account registered but not persisted: {}", error),
-        )
-    })?;
-
-    Ok(Json(account_state(&blockchain, registration.name)))
+    let signature = decode_signature(&registration.signature)?;
+    let transaction = Transaction::signed_registration(registration.name, &public_key, signature);
+    let queued = ledger::queue(transaction, state, identity, store, announcer)
+        .await
+        .map_err(submit_failure)?;
+    Ok((
+        Status::Accepted,
+        Json(TransactionAccepted {
+            id: queued.id,
+            pending: queued.pending,
+        }),
+    ))
 }
 
 /// Balance and next nonce, everything a client needs to build a transaction.
@@ -235,7 +259,7 @@ pub async fn get_account(
     state: &State<Arc<Mutex<Blockchain>>>,
 ) -> Result<Json<AccountState>, ApiFailure> {
     let blockchain = state.lock().await;
-    if blockchain.public_key(name).is_none() && !blockchain.balances.contains_key(name) {
+    if blockchain.public_key(name).is_none() {
         return Err(failure(
             Status::NotFound,
             format!("unknown account '{}'", name),
@@ -313,7 +337,7 @@ pub async fn metabolism_status(
         status,
         mempool: MempoolStatus {
             pending: chain.pending_count(),
-            bytes: chain.mempool.weight(),
+            bytes: chain.pending_weight(),
             capacity_bytes: MAX_MEMPOOL_BYTES,
         },
     })
@@ -364,9 +388,7 @@ pub async fn post_sensor(
 
 #[derive(Debug, Deserialize)]
 pub struct CommitReading {
-    /// Conto del sensore. Deve avere una chiave pubblica registrata con
-    /// `POST /accounts`: una lettura non firmata da una chiave nota non entra
-    /// in catena, altrimenti chiunque potrebbe inventare misure.
+    /// Conto del sensore, con chiave pubblica in genesi o in una registrazione sigillata.
     pub sensor_id: String,
     /// Il valore esattamente com'è stato firmato. Viaggia come stringa perché
     /// la firma copre questi byte: riformattare un numero (`1.0` contro `1`, o

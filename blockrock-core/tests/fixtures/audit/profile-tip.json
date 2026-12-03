@@ -9,9 +9,9 @@
       "public_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
     }
   ],
-  "genesis_hash": "1b092ff86d1d33e1ceccfd10fb97d33f6d32f2afa5303737386fa8a9ba5d0d66",
+  "genesis_hash": "013118738ec0a4b98142b3f5d6834e1f3ec1d54bf81882bc39df4bf493b83cbf",
   "tip": {
-    "hash": "b4c4ca7ec6e81024f15ab7d006fe6d5d4fae1f1b6bf102c44eb9086bf955c84d",
+    "hash": "27adc3f0f267412e755adf905559245c417bb290440c05895c88ec21c2faeca8",
     "height": 2
   }
 }

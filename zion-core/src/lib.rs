@@ -5,6 +5,7 @@ pub mod identity;
 pub mod ledger;
 pub mod monitoring;
 pub mod network;
+pub mod registration;
 pub mod server;
 pub mod storage;
 

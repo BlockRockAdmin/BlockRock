@@ -15,7 +15,6 @@ use rand::rngs::OsRng;
 use serde_json::Value;
 use std::time::Duration;
 
-const SENSOR: &str = "termometro-demo";
 const READINGS: usize = 5;
 
 #[tokio::main]
@@ -25,18 +24,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|| "http://localhost:8000".to_string());
     let http = reqwest::Client::new();
 
-    // Un sensore e' un conto come un altro: prima registra la sua chiave
-    // pubblica, poi firma con quella privata.
+    // Ogni esecuzione usa un nome e una chiave nuovi.
     let key = SigningKey::generate(&mut OsRng);
-    let registered = http
-        .post(format!("{}/accounts", base))
+    let public = hex::encode(key.verifying_key().as_bytes());
+    let sensor = format!("termometro-{}", &public[..16]);
+    let registration = Transaction::registration(sensor.clone(), &key);
+    let mut request = http
+        .post(format!("{base}/accounts"))
         .json(&serde_json::json!({
-            "name": SENSOR,
-            "public_key": hex::encode(key.verifying_key().to_bytes()),
-        }))
-        .send()
-        .await?;
-    println!("registrazione sensore: {}", registered.status());
+            "name": sensor,
+            "public_key": public,
+            "signature": hex::encode(registration.signature.unwrap().to_bytes()),
+        }));
+    if let Ok(token) = std::env::var("ADMIN_TOKEN") {
+        request = request.header("X-BlockRock-Admin", token);
+    }
+    request.send().await?.error_for_status()?;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let response = http.get(format!("{base}/accounts/{sensor}")).send().await?;
+            if response.status() == reqwest::StatusCode::NOT_FOUND {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                continue;
+            }
+            return response.error_for_status();
+        }
+    })
+    .await??;
 
     let blocks_before = block_count(&http, &base).await?;
 
@@ -46,8 +60,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let value = format!("{:.1}", 20.0 + nonce as f64 * 0.5);
         let signature = key.sign(
             &Transaction::unsigned_with_payload(
-                SENSOR.to_string(),
-                SENSOR.to_string(),
+                sensor.clone(),
+                sensor.clone(),
                 0,
                 nonce,
                 Some(value.clone()),
@@ -58,7 +72,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let response = http
             .post(format!("{}/sensors/commit", base))
             .json(&serde_json::json!({
-                "sensor_id": SENSOR,
+                "sensor_id": sensor,
                 "value": value,
                 "nonce": nonce,
                 "signature": hex::encode(signature.to_bytes()),
@@ -66,6 +80,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .send()
             .await?;
 
+        let response = response.error_for_status()?;
         let status = response.status();
         let body: Value = response.json().await.unwrap_or(Value::Null);
         println!(

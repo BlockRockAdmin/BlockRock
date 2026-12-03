@@ -1,6 +1,7 @@
 //! Verifica che la porta gRPC faccia davvero le stesse cose della REST, con un
 //! client vero contro un server vero.
 
+use blockrock_core::genesis::GenesisConfig;
 use blockrock_core::transaction::Transaction;
 use ed25519_dalek::{Signer, SigningKey};
 use rand::rngs::OsRng;
@@ -59,11 +60,16 @@ async fn start() -> TestServer {
             .unwrap();
 
     let alice = SigningKey::generate(&mut OsRng);
-    let mut chain = store
-        .load_or_create(&identity.name, HashMap::new())
-        .unwrap();
-    chain.register_authority(&identity.name, identity.signing_key.verifying_key());
-    chain.add_public_key("Alice", alice.verifying_key());
+    let genesis = GenesisConfig::new(
+        identity.name.clone(),
+        HashMap::from([(identity.name.clone(), identity.signing_key.verifying_key())]),
+        HashMap::from([
+            ("Alice".into(), (alice.verifying_key(), 100)),
+            ("Bob".into(), (alice.verifying_key(), 50)),
+        ]),
+    )
+    .unwrap();
+    let chain = store.load_or_create(genesis).unwrap();
     store.save(&chain).unwrap();
 
     let (announcer, _announcements) = mpsc::channel::<BlockAnnouncement>(8);
@@ -271,28 +277,28 @@ async fn a_saturated_node_answers_resource_exhausted_not_invalid_argument() {
 
     // Riempie il mempool con payload grossi, senza passare dall'API.
     let filler = "x".repeat(blockrock_core::transaction::MAX_PAYLOAD_BYTES);
-    {
+    let nonce = {
         let mut chain = server.context.blockchain.lock().await;
-        let mut i = 0;
-        loop {
-            let name = format!("riempitivo{}", i);
-            let key = SigningKey::generate(&mut OsRng);
-            chain.add_public_key(&name, key.verifying_key());
-            let tx =
-                Transaction::new_with_payload(name.clone(), name, 0, 0, Some(filler.clone()), &key);
-            if chain.queue_transaction(tx).is_err() {
-                break;
-            }
-            i += 1;
-            assert!(i < 10_000, "il mempool non si riempie");
-        }
-    }
+        (0..1000)
+            .find(|nonce| {
+                let tx = Transaction::new_with_payload(
+                    "Alice".into(),
+                    "Alice".into(),
+                    0,
+                    *nonce,
+                    Some(filler.clone()),
+                    &server.alice,
+                );
+                chain.queue_transaction(tx).is_err()
+            })
+            .expect("il mempool deve saturarsi")
+    };
 
     let payload = Transaction::unsigned_with_payload(
         "Alice".to_string(),
         "Alice".to_string(),
         0,
-        0,
+        nonce,
         Some(filler.clone()),
     )
     .signing_payload();
@@ -302,7 +308,7 @@ async fn a_saturated_node_answers_resource_exhausted_not_invalid_argument() {
             sender: "Alice".to_string(),
             receiver: "Alice".to_string(),
             amount: 0,
-            nonce: 0,
+            nonce,
             signature: hex::encode(server.alice.sign(&payload).to_bytes()),
             payload: Some(filler),
         })
@@ -320,4 +326,32 @@ async fn a_saturated_node_answers_resource_exhausted_not_invalid_argument() {
         status.message()
     );
     assert!(status.message().contains("mempool is full"));
+}
+
+#[tokio::test]
+async fn an_unknown_recipient_and_a_registration_use_invalid_argument() {
+    let server = start().await;
+    let mut client = TransactionServiceClient::connect(server.endpoint.clone())
+        .await
+        .unwrap();
+    let unknown = Transaction::new("Alice".into(), "Unknown".into(), 1, 0, &server.alice);
+    let registration = Transaction::registration("Unknown".into(), &server.alice);
+    for (transaction, expected) in [
+        (unknown, "unknown recipient"),
+        (registration, "POST /accounts"),
+    ] {
+        let status = client
+            .submit_transaction(SubmitTransactionRequest {
+                sender: transaction.sender,
+                receiver: transaction.receiver,
+                amount: transaction.amount,
+                nonce: transaction.nonce,
+                payload: transaction.payload,
+                signature: hex::encode(transaction.signature.unwrap().to_bytes()),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(status.code(), tonic::Code::InvalidArgument);
+        assert!(status.message().contains(expected));
+    }
 }

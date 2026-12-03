@@ -1,10 +1,11 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use blake2::{Blake2b512, Digest};
 use blockrock_core::audit::{self, AuditError, ErrorCode, TrustedProfile};
 use blockrock_core::block::Block;
-use blockrock_core::blockchain::{Blockchain, ChainError};
+use blockrock_core::blockchain::{Blockchain, ChainError, GenesisConfig};
 use blockrock_core::transaction::Transaction;
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
@@ -31,7 +32,7 @@ impl Sample {
         let a = SigningKey::from_bytes(&[1; 32]);
         let b = SigningKey::from_bytes(&[2; 32]);
         let alice = SigningKey::from_bytes(&[3; 32]);
-        let genesis = Blockchain::new_single(AUTHORITY_A.into()).blocks.remove(0);
+        let genesis = Self::chain(&a, &b, &alice).get_blocks().remove(0);
         let transfer = seal(
             &genesis,
             vec![Transaction::new("Alice".into(), "Bob".into(), 7, 0, &alice)],
@@ -79,11 +80,25 @@ impl Sample {
     }
 
     fn ledger(&self) -> Blockchain {
-        let mut chain = Blockchain::new_single(AUTHORITY_A.into());
-        chain.register_authority(AUTHORITY_A, self.a.verifying_key());
-        chain.register_authority(AUTHORITY_B, self.b.verifying_key());
-        chain.add_public_key("Alice", self.alice.verifying_key());
-        chain
+        Self::chain(&self.a, &self.b, &self.alice)
+    }
+
+    fn chain(a: &SigningKey, b: &SigningKey, alice: &SigningKey) -> Blockchain {
+        let bob = SigningKey::from_bytes(&[4; 32]);
+        Blockchain::new(
+            GenesisConfig::new(
+                AUTHORITY_A.into(),
+                HashMap::from([
+                    (AUTHORITY_A.into(), a.verifying_key()),
+                    (AUTHORITY_B.into(), b.verifying_key()),
+                ]),
+                HashMap::from([
+                    ("Alice".into(), (alice.verifying_key(), 100)),
+                    ("Bob".into(), (bob.verifying_key(), 50)),
+                ]),
+            )
+            .unwrap(),
+        )
     }
 
     fn profile(&self) -> Value {
@@ -281,15 +296,38 @@ fn audit_vectors() {
         chain.try_append_block(block.clone()).unwrap();
     }
     chain.validate().unwrap();
-    // Sort the only set serialized as an array. JSON object keys use serde_json's
-    // default BTreeMap ordering, including the public keys and balance maps.
-    let mut snapshot = serde_json::to_value(&chain).unwrap();
-    snapshot["authorities"] = json!([AUTHORITY_A, AUTHORITY_B]);
-    corpus.json("chain.json", &snapshot);
+    corpus.json(
+        "chain.json",
+        &json!({"version": 1, "blocks": chain.blocks()}),
+    );
     let multi = corpus.valid(
         "utf8-multiple-authorities",
         &blocks,
         "profile-tip.json",
+        None,
+    );
+
+    let registration = registration_block(&sample);
+    chain.try_append_block(registration.clone()).unwrap();
+    assert!(chain.public_key("Nuovo").is_some());
+    let mut registered = blocks.clone();
+    registered.push(registration);
+    corpus.valid("registration", &registered, "profile.json", None);
+
+    let legacy = Block::with_timestamp(0, vec![], "0".into(), AUTHORITY_A.into(), 0);
+    let mut legacy_profile = profile.clone();
+    legacy_profile["genesis_hash"] = json!(legacy.hash);
+    corpus.json("profile-legacy.json", &legacy_profile);
+    let legacy_transfer = seal(
+        &legacy,
+        sample.transfer.transactions.clone(),
+        AUTHORITY_A,
+        &sample.a,
+    );
+    corpus.valid(
+        "legacy-transfer",
+        &[legacy, legacy_transfer],
+        "profile-legacy.json",
         None,
     );
 
@@ -483,7 +521,7 @@ fn framing_cases(
     );
     corpus.reject(
         "short-string",
-        &patch(genesis, authority, &100_u32.to_le_bytes()),
+        &patch(genesis, authority, &1000_u32.to_le_bytes()),
         "truncated",
         Some(0),
     );
@@ -579,8 +617,8 @@ fn replay_cases(corpus: &mut Corpus, sample: &Sample) {
     for (name, transactions, expected) in cases {
         let block = seal(&sample.genesis, transactions, AUTHORITY_A, &sample.a);
         let mut ledger = sample.ledger();
-        ledger.blocks.push(block);
-        let replay_error = ledger.validate().unwrap_err();
+        let blocks = [sample.genesis.clone(), block];
+        let replay_error = ledger.try_adopt_chain(blocks.to_vec()).unwrap_err();
         let actual = match replay_error {
             ChainError::InvalidSignature(_) => "invalid_signature",
             ChainError::InvalidNonce { .. } => "invalid_nonce",
@@ -589,8 +627,20 @@ fn replay_cases(corpus: &mut Corpus, sample: &Sample) {
             other => panic!("unexpected replay error: {other:?}"),
         };
         assert_eq!(actual, expected, "{name}");
-        corpus.valid(name, &ledger.blocks, "profile.json", Some(expected));
+        corpus.valid(name, &blocks, "profile.json", Some(expected));
     }
+}
+
+fn registration_block(sample: &Sample) -> Block {
+    seal(
+        &sample.utf8_payload,
+        vec![Transaction::registration(
+            "Nuovo".into(),
+            &SigningKey::from_bytes(&[5; 32]),
+        )],
+        AUTHORITY_A,
+        &sample.a,
+    )
 }
 
 #[derive(Deserialize)]
@@ -616,11 +666,13 @@ fn consensus_bytes() {
     let golden: Vec<ConsensusBlock> =
         serde_json::from_slice(&fs::read(fixture_dir().join("consensus.json")).unwrap()).unwrap();
     let sample = Sample::new();
+    let registration = registration_block(&sample);
     let blocks = [
         ("genesis", &sample.genesis),
         ("transfer", &sample.transfer),
         ("empty-payload", &sample.empty_payload),
         ("utf8-multiple-authorities", &sample.utf8_payload),
+        ("registration", &registration),
     ];
     assert_eq!(golden.len(), blocks.len());
     for (expected, (name, block)) in golden.iter().zip(blocks) {

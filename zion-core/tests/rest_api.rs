@@ -1,8 +1,8 @@
-use blockrock_core::blockchain::Blockchain;
+use blockrock_core::blockchain::{Blockchain, GenesisConfig};
 use blockrock_core::transaction::Transaction;
 use ed25519_dalek::{Signer, SigningKey};
 use rand::rngs::OsRng;
-use rocket::http::{ContentType, Status};
+use rocket::http::{ContentType, Header, Status};
 use rocket::local::asynchronous::Client;
 use rocket::tokio::sync::broadcast;
 use serde_json::{json, Value};
@@ -15,10 +15,22 @@ use zion_core::identity::NodeIdentity;
 use zion_core::ledger;
 use zion_core::monitoring::shared_metabolic_status;
 use zion_core::network::sync::BlockAnnouncement;
+use zion_core::registration::RegistrationPolicy;
 use zion_core::server::{self, ServerContext};
 use zion_core::storage::ChainStore;
 
+fn alice_key() -> SigningKey {
+    SigningKey::from_bytes(&[11; 32])
+}
+fn sensor_key() -> SigningKey {
+    SigningKey::from_bytes(&[12; 32])
+}
+fn filler_key() -> SigningKey {
+    SigningKey::from_bytes(&[13; 32])
+}
+
 struct TestNode {
+    genesis: GenesisConfig,
     client: Client,
     store: ChainStore,
     /// What the node would push to its peers.
@@ -46,16 +58,30 @@ impl TestNode {
 }
 
 async fn start_node() -> TestNode {
+    start_with_policy(RegistrationPolicy::Open).await
+}
+
+async fn start_with_policy(registration_policy: RegistrationPolicy) -> TestNode {
     let dir = TempDir::new().unwrap();
     let store = ChainStore::new(dir.path().join("chain.json"));
     let identity =
         NodeIdentity::load_or_create("blockrock".to_string(), dir.path().join("authority.key"))
             .unwrap();
 
-    let mut chain = store
-        .load_or_create(&identity.name, HashMap::new())
-        .unwrap();
-    chain.register_authority(&identity.name, identity.signing_key.verifying_key());
+    let mut allocation = HashMap::from([
+        ("Alice".into(), (alice_key().verifying_key(), 100)),
+        ("Bob".into(), (alice_key().verifying_key(), 50)),
+        ("termometro".into(), (sensor_key().verifying_key(), 0)),
+    ]);
+    let filler = filler_key().verifying_key();
+    allocation.extend((0..256).map(|i| (format!("riempitivo{i}"), (filler, 0))));
+    let genesis = GenesisConfig::new(
+        identity.name.clone(),
+        HashMap::from([(identity.name.clone(), identity.signing_key.verifying_key())]),
+        allocation,
+    )
+    .unwrap();
+    let chain = store.load_or_create(genesis.clone()).unwrap();
     store.save(&chain).unwrap();
 
     let (sensor_tx, _sensor_rx) = broadcast::channel::<SensorReading>(8);
@@ -70,9 +96,11 @@ async fn start_node() -> TestNode {
         metabolic_status: shared_metabolic_status(),
         tron_service: TronService::new("test-key".to_string(), "test-address".to_string()),
         block_announcer: block_announcer.clone(),
+        registration_policy,
     });
 
     TestNode {
+        genesis,
         client: Client::tracked(rocket).await.unwrap(),
         store,
         announcements,
@@ -89,14 +117,18 @@ fn sign(key: &SigningKey, sender: &str, receiver: &str, amount: u64, nonce: u64)
     hex::encode(key.sign(&payload).to_bytes())
 }
 
-async fn register(client: &Client, name: &str, key: &SigningKey) -> Status {
-    client
-        .post("/accounts")
-        .header(ContentType::JSON)
+async fn register(client: &Client, name: &str, key: &SigningKey, token: Option<&str>) -> Status {
+    let tx = Transaction::registration(name.into(), key);
+    let mut request = client.post("/accounts").header(ContentType::JSON);
+    if let Some(token) = token {
+        request = request.header(Header::new("X-BlockRock-Admin", token.to_owned()));
+    }
+    request
         .body(
             json!({
                 "name": name,
-                "public_key": hex::encode(key.verifying_key().to_bytes()),
+                "public_key": hex::encode(key.verifying_key().as_bytes()),
+                "signature": hex::encode(tx.signature.unwrap().to_bytes()),
             })
             .to_string(),
         )
@@ -120,12 +152,11 @@ async fn submit(client: &Client, body: Value) -> (Status, Value) {
 #[rocket::async_test]
 async fn metabolism_reports_live_mempool_without_changing_policy() {
     let node = start_node().await;
-    let key = SigningKey::generate(&mut OsRng);
+    let key = alice_key();
     let tx = Transaction::new("Alice".into(), "Bob".into(), 1, 0, &key);
     let expected_bytes = tx.weight();
     {
         let mut chain = node.blockchain.lock().await;
-        chain.add_public_key("Alice", key.verifying_key());
         chain.queue_transaction(tx).unwrap();
     }
     let response = node.client.get("/metabolism").dispatch().await;
@@ -149,8 +180,7 @@ async fn metabolism_reports_live_mempool_without_changing_policy() {
 #[rocket::async_test]
 async fn a_signed_transfer_is_sealed_and_survives_a_restart() {
     let mut node = start_node().await;
-    let alice = SigningKey::generate(&mut OsRng);
-    assert_eq!(register(&node.client, "Alice", &alice).await, Status::Ok);
+    let alice = alice_key();
 
     let account: Value = serde_json::from_str(
         &node
@@ -181,9 +211,9 @@ async fn a_signed_transfer_is_sealed_and_survives_a_restart() {
     // La transazione e' accettata ma non ancora sigillata: sotto la soglia
     // resta nel mempool finche' non passa il tick.
     assert_eq!(accepted["pending"].as_u64().unwrap(), 1);
-    let before_tick = Blockchain::load_from_file(node.store.path()).unwrap();
+    let before_tick = Blockchain::load_from_file(node.store.path(), node.genesis.clone()).unwrap();
     assert_eq!(
-        before_tick.blocks.len(),
+        before_tick.blocks().len(),
         1,
         "prima del tick in catena c'e' solo il genesis"
     );
@@ -211,11 +241,11 @@ async fn a_signed_transfer_is_sealed_and_survives_a_restart() {
         .try_recv()
         .expect("the block is announced");
     assert_eq!(announced.block.index, 1);
-    assert!(announced.accounts.contains_key("Alice"));
+    assert_eq!(announced.block.transactions[0].sender, "Alice");
 
     // The chain was written through: a restart resumes from the same tip.
-    let reloaded = Blockchain::load_from_file(node.store.path()).unwrap();
-    assert_eq!(reloaded.blocks.len(), 2);
+    let reloaded = Blockchain::load_from_file(node.store.path(), node.genesis.clone()).unwrap();
+    assert_eq!(reloaded.blocks().len(), 2);
     assert!(reloaded.validate_chain());
     assert_eq!(reloaded.balance_of("Alice"), 70);
     assert_eq!(
@@ -230,8 +260,7 @@ async fn a_signed_transfer_is_sealed_and_survives_a_restart() {
 #[rocket::async_test]
 async fn a_replayed_or_unaffordable_transfer_is_refused() {
     let node = start_node().await;
-    let alice = SigningKey::generate(&mut OsRng);
-    register(&node.client, "Alice", &alice).await;
+    let alice = alice_key();
 
     let transfer = json!({
         "sender": "Alice",
@@ -283,9 +312,7 @@ async fn a_replayed_or_unaffordable_transfer_is_refused() {
 #[rocket::async_test]
 async fn a_transfer_signed_by_the_wrong_key_is_refused() {
     let node = start_node().await;
-    let alice = SigningKey::generate(&mut OsRng);
     let impostor = SigningKey::generate(&mut OsRng);
-    register(&node.client, "Alice", &alice).await;
 
     let (status, _) = submit(
         &node.client,
@@ -302,7 +329,7 @@ async fn a_transfer_signed_by_the_wrong_key_is_refused() {
 
     // Rebinding a registered name to another key is refused too.
     assert_eq!(
-        register(&node.client, "Alice", &impostor).await,
+        register(&node.client, "Alice", &impostor, None).await,
         Status::Conflict
     );
 }
@@ -345,11 +372,7 @@ async fn commit_reading(client: &Client, body: Value) -> (Status, Value) {
 #[rocket::async_test]
 async fn a_signed_reading_is_anchored_and_survives_a_restart() {
     let node = start_node().await;
-    let sensor = SigningKey::generate(&mut OsRng);
-    assert_eq!(
-        register(&node.client, "termometro", &sensor).await,
-        Status::Ok
-    );
+    let sensor = sensor_key();
 
     let (status, accepted) = commit_reading(
         &node.client,
@@ -367,7 +390,7 @@ async fn a_signed_reading_is_anchored_and_survives_a_restart() {
     node.seal().await;
 
     // La lettura sopravvive a un riavvio, perche' e' in catena su disco.
-    let reloaded = Blockchain::load_from_file(node.store.path()).unwrap();
+    let reloaded = Blockchain::load_from_file(node.store.path(), node.genesis.clone()).unwrap();
     let stored = reloaded
         .get_transaction(&id)
         .expect("la lettura deve essere in catena dopo il riavvio");
@@ -378,11 +401,7 @@ async fn a_signed_reading_is_anchored_and_survives_a_restart() {
 #[rocket::async_test]
 async fn a_reading_signed_over_a_different_value_is_refused() {
     let node = start_node().await;
-    let sensor = SigningKey::generate(&mut OsRng);
-    assert_eq!(
-        register(&node.client, "termometro", &sensor).await,
-        Status::Ok
-    );
+    let sensor = sensor_key();
 
     // Il sensore firma 22.5, ma sulla rete viaggia 35.0.
     let (status, _) = commit_reading(
@@ -423,11 +442,7 @@ async fn a_reading_from_an_unregistered_sensor_is_refused() {
 #[rocket::async_test]
 async fn a_replayed_reading_is_refused() {
     let node = start_node().await;
-    let sensor = SigningKey::generate(&mut OsRng);
-    assert_eq!(
-        register(&node.client, "termometro", &sensor).await,
-        Status::Ok
-    );
+    let sensor = sensor_key();
 
     let body = json!({
         "sensor_id": "termometro",
@@ -454,8 +469,7 @@ async fn fill_mempool(node: &TestNode) {
     let mut i = 0;
     loop {
         let name = format!("riempitivo{}", i);
-        let key = SigningKey::generate(&mut OsRng);
-        chain.add_public_key(&name, key.verifying_key());
+        let key = filler_key();
         let tx =
             Transaction::new_with_payload(name.clone(), name, 0, 0, Some(filler.clone()), &key);
         if chain.queue_transaction(tx).is_err() {
@@ -491,8 +505,7 @@ fn big_reading(key: &SigningKey, sensor: &str, nonce: u64) -> Value {
 #[rocket::async_test]
 async fn a_saturated_node_asks_the_client_to_back_off() {
     let node = start_node().await;
-    let sensor = SigningKey::generate(&mut OsRng);
-    register(&node.client, "termometro", &sensor).await;
+    let sensor = sensor_key();
     fill_mempool(&node).await;
 
     let response = node
@@ -527,8 +540,7 @@ async fn a_small_transaction_still_fits_while_the_pool_is_nearly_full() {
     // Il tetto e' sui byte, non sul numero: finche' c'e' margine una
     // transazione piccola deve passare anche con il pool quasi pieno.
     let node = start_node().await;
-    let alice = SigningKey::generate(&mut OsRng);
-    register(&node.client, "Alice", &alice).await;
+    let alice = alice_key();
     fill_mempool(&node).await;
 
     let (status, _) = submit(
@@ -548,8 +560,7 @@ async fn a_small_transaction_still_fits_while_the_pool_is_nearly_full() {
 #[rocket::async_test]
 async fn the_same_reading_is_accepted_once_the_block_has_been_sealed() {
     let node = start_node().await;
-    let sensor = SigningKey::generate(&mut OsRng);
-    register(&node.client, "termometro", &sensor).await;
+    let sensor = sensor_key();
     fill_mempool(&node).await;
 
     let reading = big_reading(&sensor, "termometro", 0);
@@ -562,4 +573,62 @@ async fn the_same_reading_is_accepted_once_the_block_has_been_sealed() {
 
     let (status, _) = commit_reading(&node.client, reading).await;
     assert_eq!(status, Status::Ok);
+}
+
+#[rocket::async_test]
+async fn admin_registration_requires_a_token_and_appears_only_after_sealing() {
+    let closed = start_with_policy(RegistrationPolicy::default()).await;
+    let key = SigningKey::from_bytes(&[21; 32]);
+    assert_eq!(
+        register(&closed.client, "New", &key, Some("secret")).await,
+        Status::Forbidden
+    );
+    let admin =
+        start_with_policy(RegistrationPolicy::from_config("admin", Some("secret")).unwrap()).await;
+    for token in [None, Some("wrong!"), Some("secre")] {
+        assert_eq!(
+            register(&admin.client, "New", &key, token).await,
+            Status::Forbidden
+        );
+    }
+    assert_eq!(admin.blockchain.lock().await.pending_count(), 0);
+    assert_eq!(
+        register(&admin.client, "New", &key, Some("secret")).await,
+        Status::Accepted
+    );
+    assert_eq!(
+        admin.client.get("/accounts/New").dispatch().await.status(),
+        Status::NotFound
+    );
+    admin.seal().await;
+    let response = admin.client.get("/accounts/New").dispatch().await;
+    assert_eq!(response.status(), Status::Ok);
+    let account: Value = response.into_json().await.unwrap();
+    assert_eq!(
+        account["public_key"],
+        hex::encode(key.verifying_key().as_bytes())
+    );
+    assert_eq!(account["next_nonce"], 0);
+}
+
+#[rocket::async_test]
+async fn a_transfer_to_an_unknown_account_is_bad_request() {
+    let node = start_node().await;
+    let (status, error) = submit(
+        &node.client,
+        json!({
+            "sender": "Alice",
+            "receiver": "Unknown",
+            "amount": 1,
+            "nonce": 0,
+            "signature": sign(&alice_key(), "Alice", "Unknown", 1, 0),
+        }),
+    )
+    .await;
+    assert_eq!(status, Status::BadRequest);
+    assert!(error["error"]
+        .as_str()
+        .unwrap()
+        .contains("unknown recipient"));
+    assert_eq!(node.blockchain.lock().await.pending_count(), 0);
 }
