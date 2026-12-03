@@ -10,52 +10,44 @@ cp .env.example .env      # TRONGRIDAPIKEY e TRON_ADDRESS sono obbligatorie
 cargo run --bin node
 ```
 
-Al primo avvio il nodo genera la chiave dell'autorità in `data/authority.key`
-(permessi `0600`) e crea la catena in `data/chain.json`. Agli avvii successivi
-ricarica la catena, la **valida per intero** e riparte dalla stessa punta: non
-si riparte più da zero a ogni riavvio.
+Al primo avvio il nodo genera il seed locale con permessi `0600` e crea la
+catena. A ogni avvio ricostruisce il blocco 0 dalla configurazione locale,
+lo confronta con quello su disco e valida tutti i blocchi. Il replay
+ricostruisce saldi, nonce, chiavi dei conti e indice prima di aprire le API.
+Gli archivi JSON precedenti sono incompatibili. Per avviare questa versione,
+lascia l’archivio precedente al suo posto e imposta un nuovo `CHAIN_PATH`.
 
 | Variabile | Default | A cosa serve |
 | --- | --- | --- |
-| `CHAIN_PATH` | `data/chain.json` | Dove vive la catena |
-| `AUTHORITY_NAME` | `blockrock` | Nome con cui il nodo sigilla. Entra nel genesis |
-| `AUTHORITY_KEY_PATH` | `data/authority.key` | Seed ed25519 con cui il nodo sigilla i blocchi |
-| `INITIAL_AUTHORITIES` | *(vuoto)* | Altre autorità alla genesi, `nome:pubkey_hex` separate da virgola |
+| `CHAIN_PATH` | `data/chain.json` | Archivio dei blocchi |
+| `AUTHORITY_NAME` | `blockrock` | Identità locale usata per sigillare |
+| `AUTHORITY_KEY_PATH` | `data/authority.key` | File del seed Ed25519 locale |
+| `GENESIS_AUTHORITY` | Nome locale per la genesi a un solo nodo, altrimenti `blockrock` | Nome PoA scritto nel blocco 0 |
+| `INITIAL_AUTHORITIES` | *(vuoto)* | Set PoA completo come coppie `nome:pubkey_hex` separate da virgola |
+| `GENESIS_ACCOUNTS` | *(vuoto)* | Conti iniziali come terne `nome:pubkey_hex:importo` separate da virgola. Importo `u64`, anche zero |
+| `REGISTRATION_POLICY` | `admin` | Ammissione delle registrazioni. `open` abilita REST e gossip per demo e test |
+| `ADMIN_TOKEN` | *(assente)* | In modalità `admin`, valore richiesto nell’header `X-BlockRock-Admin` |
 | `METABOLIC_WEBHOOK` | *(vuoto)* | Dove spedire le decisioni del monitoraggio |
 
-## Autorità multiple
+## Genesi condivisa
 
-Di default la rete ha una sola autorità e tutti i nodi condividono lo stesso
-`AUTHORITY_KEY_PATH`. Per una rete con più validatori, ogni nodo tiene la
-propria chiave e viene autorizzato dagli altri.
+Un nodo singolo senza variabili di genesi parte con la propria chiave come
+unica autorità e con zero conti. Le chiavi pubbliche PoA sono stampate
+all’avvio. Per una rete con più nodi distribuisci gli stessi
+`GENESIS_AUTHORITY`, `INITIAL_AUTHORITIES` e `GENESIS_ACCOUNTS` a tutti i nodi.
+Per esempio, sostituendo i segnaposto con chiavi pubbliche in hex da 32 byte:
 
-Il set di autorità si fissa **alla genesi**, tramite `INITIAL_AUTHORITIES`:
-
-```bash
-# sul nodo che crea la catena
-INITIAL_AUTHORITIES=bob:d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
+```dotenv
+GENESIS_AUTHORITY=validator-a
+INITIAL_AUTHORITIES=validator-a:<chiave-a>,validator-b:<chiave-b>
+GENESIS_ACCOUNTS=Alice:<chiave-alice>:100,Bob:<chiave-bob>:0
 ```
 
-La chiave pubblica di un nodo si legge dal nodo stesso:
-
-```bash
-curl -s localhost:8000/accounts/$AUTHORITY_NAME | jq -r .public_key
-```
-
-Da lì in poi il set viaggia da solo: i nodi se lo scambiano insieme alla catena
-durante il sync, e un'autorità viene accettata solo se la sua chiave pubblica è
-già nota — non si impara un nome e una chiave nello stesso passaggio.
-
-> **Attenzione.** `INITIAL_AUTHORITIES` viene letto **solo quando la catena
-> viene creata**. Se `data/chain.json` esiste già, il valore è ignorato in
-> silenzio: aggiungere un'autorità a un nodo già avviato non produce alcun
-> effetto e nessun avviso. Per cambiare il set su una catena esistente bisogna
-> ripartire dalla genesi.
-
-Nota che `AUTHORITY_NAME` entra nel blocco di genesis: due nodi che partono
-entrambi da zero con nomi diversi producono genesis diversi e non si
-sincronizzeranno. I nodi secondari devono adottare via sync la catena di chi
-l'ha creata.
+Ogni validatore usa il proprio `AUTHORITY_NAME` e seed. Se il seed locale
+non corrisponde alla chiave PoA configurata per quel nome, l’avvio fallisce.
+Un nodo con un nome assente dal set PoA parte come seguace. Il set PoA è
+fissato alla genesi. Il record di metadati in `/blocks` impegna il nome della
+radice, le chiavi PoA e le allocazioni nell’hash del blocco 0.
 
 ### Letture ancorate
 
@@ -67,8 +59,8 @@ importo **zero** dal sensore verso sé stesso: non muove valore, ma il dato
 resta in catena firmato, e chi lo rilegge può verificarlo con la chiave
 pubblica del sensore.
 
-Il sensore va prima registrato come un conto qualunque, con `POST /accounts`.
-Poi firma, esattamente come per un trasferimento, ma con il valore nel payload:
+Il sensore deve essere nella genesi con la sua chiave, oppure avere una
+registrazione già sigillata. Poi firma, esattamente come per un trasferimento, ma con il valore nel payload:
 
 ```json
 POST /sensors/commit
@@ -138,7 +130,7 @@ grpcurl -plaintext -d '{"name":"Alice"}' localhost:50051 \
 Il campo `payload` è `optional` nel proto proprio per distinguere una
 transazione senza dato da una con dato vuoto. Gli errori seguono la stessa
 divisione della REST: `InvalidArgument` quando la richiesta è malfatta — firma,
-nonce, fondi — e `Internal` quando è il nodo a non farcela.
+nonce, fondi o destinatario sconosciuto — e `Internal` quando è il nodo a non farcela.
 
 ## Mempool e formazione dei blocchi
 
@@ -215,7 +207,8 @@ Per vederlo funzionare:
 cargo run --example sensor_client
 ```
 
-Firma cinque letture di fila e verifica che producano un blocco solo.
+L’esempio registra un sensore, aspetta la conferma e firma cinque letture di fila.
+In modalità `admin`, eseguilo con `ADMIN_TOKEN` nell’ambiente e punta all’autorità.
 
 ## Consenso
 
@@ -230,8 +223,10 @@ nell'unità minima, mai in virgola mobile. Saldi e nonce si muovono transazione
 per transazione durante la validazione, quindi due trasferimenti nello stesso
 blocco non possono spendere gli stessi fondi.
 
-Il conto `System` conia valore: non ha firma né nonce e non viene addebitato.
-Per questo l'API rifiuta qualsiasi transazione che lo indichi come mittente.
+Il mittente riservato `System` conia nei blocchi PoA. È privo di saldo,
+firma e nonce di spesa. Tutti gli accrediti, incluso il conio, richiedono un
+destinatario già registrato alla genesi o in un blocco precedente. Il conio
+può essere inserito da chi sigilla e rimane escluso dalla coda.
 
 ## API REST
 
@@ -240,26 +235,49 @@ Per questo l'API rifiuta qualsiasi transazione che lo indichi come mittente.
 | `GET` | `/blocks` | La catena completa |
 | `GET` | `/balances` | Tutti i saldi |
 | `GET` | `/accounts/<nome>` | Saldo e **prossimo nonce** da usare |
-| `POST` | `/accounts` | Registra la chiave pubblica di un conto |
+| `POST` | `/accounts` | Accoda una registrazione firmata |
 | `POST` | `/transactions` | Invia un trasferimento già firmato |
 | `GET` | `/health`, `/metabolism`, `/modules` | Stato del nodo |
 | `POST` | `/sensors`, `GET /sensors/stream` | Telemetria viva, effimera |
 | `POST` | `/sensors/commit` | Ancora una lettura **firmata** in catena |
 
-Il flusso completo:
+### Registrazione
+
+Per un conto nuovo il client firma come mittente il nome scelto, con
+destinatario `Registry`, importo e nonce zero e payload
+`register:v1:<chiave pubblica hex minuscola>`. Si può costruire il messaggio
+in Rust con `Transaction::registration(name, &signing_key)`.
 
 ```bash
-# 1. registra la chiave pubblica (32 byte in hex) del conto
 curl -X POST localhost:8000/accounts -H 'Content-Type: application/json' \
-     -d '{"name":"Alice","public_key":"<hex 32 byte>"}'
+     -H "X-BlockRock-Admin: ${ADMIN_TOKEN}" \
+     -d '{"name":"Nuovo","public_key":"<hex 32 byte>","signature":"<hex 64 byte>"}'
+```
 
-# 2. leggi il nonce da usare
-curl localhost:8000/accounts/Alice
+La risposta `202` con `id` e `pending` indica l’accodamento. Il sigillo
+dell’autorità approva la registrazione per tutta la rete. Dopo il sigillo,
+`GET /accounts/Nuovo` restituisce chiave, saldo zero e prossimo nonce zero.
+Il primo che registra in catena un nome libero lo ottiene. Questa regola
+consente lo squatting dei nomi anche con prova di possesso della chiave.
+I nomi occupano da 1 a 128 byte UTF-8, senza caratteri di controllo o spazi
+iniziali o finali. `System`, `Registry`, `Genesis` e i nomi PoA sono
+riservati. Un nome già registrato produce `409`.
 
-# 3. invia la transazione firmata
+Con `admin` invia la richiesta direttamente all’autorità che sigilla. Senza
+token configurato, o con header assente o errato, il nodo risponde `403`.
+Con `open` il nodo accoda anche le registrazioni propagate via gossip.
+
+### Trasferimenti
+
+Leggi il nonce con `GET /accounts/<nome>` e firma il trasferimento. Per esempio,
+dopo che Alice e Bob sono registrati:
+
+```bash
 curl -X POST localhost:8000/transactions -H 'Content-Type: application/json' \
      -d '{"sender":"Alice","receiver":"Bob","amount":30,"nonce":0,"signature":"<hex 64 byte>"}'
 ```
+
+Un destinatario sconosciuto produce `400` in REST e `InvalidArgument` in gRPC.
 
 La firma copre il payload canonico della transazione, non il JSON. Il payload è
 la concatenazione di:
@@ -270,6 +288,7 @@ len(sender) as u64 LE || sender
 len(receiver) as u64 LE || receiver
 amount as u64 LE
 nonce as u64 LE
+[0x01 || len(payload) as u64 LE || payload, se presente]
 ```
 
 e l'id della transazione è `sha256` dello stesso payload, quindi è il nodo a
@@ -285,7 +304,7 @@ cosa non è andato (nonce sbagliato, fondi insufficienti, firma non valida).
 
 ## Sincronizzazione fra nodi
 
-I nodi si scoprono via mDNS e parlano il protocollo `/blockrock/sync/1.0.0`
+I nodi si scoprono via mDNS e parlano il protocollo `/blockrock/sync/2.0.0`
 (libp2p request-response, payload JSON):
 
 - alla prima comparsa di un peer gli si chiede `GetChain`; la sua catena viene
@@ -297,14 +316,10 @@ I nodi si scoprono via mDNS e parlano il protocollo `/blockrock/sync/1.0.0`
 - la catena viene riscritta su disco dopo ogni blocco accettato, anche quando
   arriva dalla rete.
 
-Un blocco appena accettato viene anche inoltrato agli altri peer connessi.
-Un blocco già noto o rifiutato non viene inoltrato: i collegamenti circolari
-non producono conferme o trasferimenti aggiuntivi. Gli annunci contengono
-soltanto le chiavi dei mittenti presenti nel blocco.
-
-Il genesis è deterministico (timestamp fisso, nessuna transazione con chiave
-casuale), quindi due nodi con la stessa allocazione iniziale e lo stesso
-`AUTHORITY_NAME` concordano sul suo hash.
+Il nodo inoltra agli altri peer connessi ciascun blocco appena accettato.
+Annunci e snapshot portano soltanto blocchi. I nodi verificano i sigilli con
+le chiavi PoA della genesi locale e ricostruiscono i conti applicando le
+registrazioni approvate in catena.
 
 Per vedere il tutto senza configurare niente:
 
@@ -320,23 +335,18 @@ validatore. Il blocco sigillato torna attraverso gli stessi collegamenti e
 rimuove dalle code le transazioni confermate. Un non validatore non tenta di
 sigillare neppure quando la propria coda supera la soglia del lotto.
 
-La propagazione usa `/blockrock/transactions/1.0.0`, distinto dal protocollo
-dei blocchi `/blockrock/sync/1.0.0`, che resta compatibile. Non richiede nuovi
-file di configurazione, chiavi o una nuova genesi. I nodi devono condividere
-la stessa genesi e ogni passaggio del percorso deve supportare il nuovo
-protocollo; un vecchio nodo continua a sincronizzare blocchi ma non inoltra
-le transazioni in attesa.
+La propagazione usa `/blockrock/transactions/2.0.0`. Ogni peer deve
+condividere la genesi e usare la versione 2 di entrambi i protocolli P2P.
 
 Al primo collegamento entrambi i nodi chiedono la catena del peer, anche sul
 lato che riceve la connessione: il nodo che ha aperto il collegamento può
 avere uno stato più recente del validatore.
 
-Ogni messaggio porta la transazione firmata, la chiave del suo mittente e
-l'hash della genesi. Il ricevente applica gli stessi controlli di ID, firma,
-nonce, fondi e limiti della mempool. Una chiave già registrata non viene
-sostituita; la chiave di un mittente nuovo resta soltanto se la transazione
-entra effettivamente nella coda. Un pacchetto non può aggiungere autorità o
-fornire la chiave mancante di un validatore. Il conto di conio resta escluso.
+Ogni messaggio porta la transazione firmata e l’hash della genesi. Il
+ricevente applica gli stessi controlli di ID, chiave, firma, nonce, fondi e
+limiti della coda. La chiave nel payload della registrazione serve a
+verificare la prova di possesso. Diventa una chiave del registro quando
+un blocco valido conferma la transazione.
 
 Le ricevute distinguono questi stati:
 

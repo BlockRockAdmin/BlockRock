@@ -1,3 +1,4 @@
+use crate::genesis::REGISTRY_ACCOUNT;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -6,6 +7,8 @@ use std::fmt;
 /// Amounts are integers in the smallest indivisible unit: a ledger must never
 /// accumulate floating point rounding errors.
 pub type Amount = u64;
+
+pub(crate) const REGISTRATION_PREFIX: &str = "register:v1:";
 
 const TRANSACTION_DOMAIN: &[u8] = b"blockrock.transaction.v1";
 /// Marks the start of a payload inside the signed bytes. A transaction without
@@ -75,6 +78,36 @@ fn signing_payload(
 }
 
 impl Transaction {
+    pub fn registration(name: String, key: &SigningKey) -> Self {
+        Self::new_with_payload(
+            name,
+            REGISTRY_ACCOUNT.into(),
+            0,
+            0,
+            Some(Self::registration_payload(&key.verifying_key())),
+            key,
+        )
+    }
+
+    pub fn signed_registration(name: String, key: &VerifyingKey, signature: Signature) -> Self {
+        Self::signed_with_payload(
+            name,
+            REGISTRY_ACCOUNT.into(),
+            0,
+            0,
+            Some(Self::registration_payload(key)),
+            signature,
+        )
+    }
+
+    pub fn is_registration(&self) -> bool {
+        self.receiver == REGISTRY_ACCOUNT
+    }
+
+    fn registration_payload(key: &VerifyingKey) -> String {
+        format!("{REGISTRATION_PREFIX}{}", hex::encode(key.as_bytes()))
+    }
+
     /// Builds and signs a transaction locally.
     pub fn new(
         sender: String,

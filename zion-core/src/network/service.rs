@@ -12,7 +12,7 @@ use tracing::{error, info, warn};
 
 use super::p2p::{MyBehaviour, SyncEvent};
 use super::sync::{
-    announcement_of, apply_announcement, apply_snapshot, snapshot_of, BlockOutcome, SyncRequest,
+    apply_announcement, apply_snapshot, snapshot_of, BlockAnnouncement, BlockOutcome, SyncRequest,
     SyncResponse,
 };
 use crate::storage::ChainStore;
@@ -43,8 +43,9 @@ pub async fn handle_sync_event(
                             Ok(BlockOutcome::Appended) => {
                                 info!("blocco {} accettato da {}", index, peer);
                                 persist(store, &chain);
-                                let announcement =
-                                    announcement_of(&chain, chain.blocks.last().unwrap().clone());
+                                let announcement = BlockAnnouncement {
+                                    block: chain.blocks().last().unwrap().clone(),
+                                };
                                 drop(chain);
                                 // Only a newly accepted block is relayed. Known
                                 // packets terminate the echo on cyclic networks.
@@ -96,11 +97,12 @@ pub async fn handle_sync_event(
                             info!(
                                 "catena adottata da {}: {} blocchi",
                                 peer,
-                                chain.blocks.len()
+                                chain.blocks().len()
                             );
                             persist(store, &chain);
-                            let announcement =
-                                announcement_of(&chain, chain.blocks.last().unwrap().clone());
+                            let announcement = BlockAnnouncement {
+                                block: chain.blocks().last().unwrap().clone(),
+                            };
                             drop(chain);
                             let peers: Vec<_> = swarm
                                 .connected_peers()

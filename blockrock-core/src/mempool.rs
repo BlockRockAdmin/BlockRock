@@ -1,6 +1,5 @@
 use super::blockchain::ChainError;
-use super::transaction::{Amount, Transaction, MAX_PAYLOAD_BYTES};
-use ed25519_dalek::VerifyingKey;
+use super::transaction::{Amount, Transaction};
 use std::collections::HashMap;
 
 /// A pool of validated transactions waiting to be sealed into a block.
@@ -55,95 +54,81 @@ impl Mempool {
         self.pending.is_empty()
     }
 
-    /// Validates `transaction` against the supplied chain state and, if it
-    /// passes, adds it to the pool. Returns the transaction id on success.
-    ///
-    /// The caller provides the chain data the validation needs, avoiding a
-    /// borrow on the whole `Blockchain` (which owns this mempool).
-    pub fn queue(
+    /// Adds a transaction after the chain checks its form, signature and accounts.
+    /// The pool also checks duplicates, pending nonces, funds and its byte budget.
+    pub(crate) fn queue(
         &mut self,
         transaction: Transaction,
-        public_keys: &HashMap<String, VerifyingKey>,
         balances: &HashMap<String, Amount>,
         nonces: &HashMap<String, u64>,
         tx_exists_on_chain: bool,
     ) -> Result<String, ChainError> {
-        // 1. Id must match the content.
-        if !transaction.has_valid_id() {
-            return Err(ChainError::TamperedTransaction(transaction.id));
-        }
-
-        // 1b. Il dato allegato deve stare nel limite: e' la stessa regola che
-        //     applica la validazione della catena, ma qui fallisce subito
-        //     invece di far scoprire il problema al momento di sigillare.
-        if !transaction.payload_within_limit() {
-            return Err(ChainError::PayloadTooLarge {
-                size: transaction.payload.as_ref().map_or(0, |data| data.len()),
-                id: transaction.id,
-                max: MAX_PAYLOAD_BYTES,
-            });
-        }
-
-        // 2. Duplicate detection: already on chain or already in the pool.
-        if tx_exists_on_chain {
-            return Err(ChainError::DuplicateTransaction(transaction.id));
-        }
-        if self.pending.contains_key(&transaction.id) {
+        if tx_exists_on_chain || self.pending.contains_key(&transaction.id) {
             return Err(ChainError::DuplicateTransaction(transaction.id));
         }
 
-        // 3. Sender must have a registered public key.
-        let public_key = public_keys
-            .get(&transaction.sender)
-            .ok_or_else(|| ChainError::UnknownSender(transaction.sender.clone()))?;
+        if transaction.is_registration() {
+            if self
+                .pending
+                .values()
+                .any(|tx| tx.sender == transaction.sender)
+            {
+                return Err(ChainError::AccountAlreadyRegistered(transaction.sender));
+            }
+        } else {
+            // Nonces follow the sender’s sequence, including the pending prefix.
+            let queued_from_sender = self
+                .pending
+                .values()
+                .filter(|pending| pending.sender == transaction.sender)
+                .count() as u64;
+            let expected_nonce = nonces
+                .get(&transaction.sender)
+                .copied()
+                .unwrap_or(0)
+                .checked_add(queued_from_sender)
+                .filter(|nonce| *nonce < u64::MAX)
+                .ok_or_else(|| ChainError::NonceOverflow(transaction.sender.clone()))?;
+            if transaction.nonce != expected_nonce {
+                return Err(ChainError::InvalidNonce {
+                    sender: transaction.sender.clone(),
+                    expected: expected_nonce,
+                    found: transaction.nonce,
+                });
+            }
 
-        // 4. Signature must verify.
-        if !transaction.verify(public_key) {
-            return Err(ChainError::InvalidSignature(transaction.id));
+            // Reserve funds for the sender's pending transactions.
+            let already_spent: u64 = self
+                .pending
+                .values()
+                .filter(|tx| tx.sender == transaction.sender)
+                .map(|tx| tx.amount)
+                .sum();
+            let on_chain_balance = balances.get(&transaction.sender).copied().unwrap_or(0);
+            let available = on_chain_balance.saturating_sub(already_spent);
+            if available < transaction.amount {
+                return Err(ChainError::InsufficientFunds {
+                    sender: transaction.sender.clone(),
+                    balance: available,
+                    amount: transaction.amount,
+                });
+            }
+
+            // Reserve room for incoming credits against the committed balance.
+            // A transfer to oneself cannot increase the balance.
+            if transaction.sender != transaction.receiver {
+                let credits = self
+                    .pending
+                    .values()
+                    .filter(|tx| tx.receiver == transaction.receiver && tx.sender != tx.receiver)
+                    .try_fold(transaction.amount, |total, tx| total.checked_add(tx.amount));
+                credits
+                    .and_then(|total| total.checked_add(balances[&transaction.receiver]))
+                    .ok_or_else(|| ChainError::BalanceOverflow(transaction.receiver.clone()))?;
+            }
         }
 
-        // 5. Il nonce deve essere il prossimo della sequenza, contando anche
-        //    quelle gia' in attesa di questo mittente. Guardare solo la catena
-        //    limitava ogni mittente a una transazione per blocco: il controllo
-        //    sui fondi qui sotto somma da sempre gli importi gia' accodati
-        //    dello stesso mittente, quindi la coda per mittente era prevista —
-        //    era questo controllo a impedirla.
-        let queued_from_sender = self
-            .pending
-            .values()
-            .filter(|pending| pending.sender == transaction.sender)
-            .count() as u64;
-        let expected_nonce =
-            nonces.get(&transaction.sender).copied().unwrap_or(0) + queued_from_sender;
-        if transaction.nonce != expected_nonce {
-            return Err(ChainError::InvalidNonce {
-                sender: transaction.sender.clone(),
-                expected: expected_nonce,
-                found: transaction.nonce,
-            });
-        }
-
-        // 6. Sender must have enough funds (considering already-queued
-        //    transactions from the same sender).
-        let already_spent: u64 = self
-            .pending
-            .values()
-            .filter(|tx| tx.sender == transaction.sender)
-            .map(|tx| tx.amount)
-            .sum();
-        let on_chain_balance = balances.get(&transaction.sender).copied().unwrap_or(0);
-        let available = on_chain_balance.saturating_sub(already_spent);
-        if available < transaction.amount {
-            return Err(ChainError::InsufficientFunds {
-                sender: transaction.sender.clone(),
-                balance: available,
-                amount: transaction.amount,
-            });
-        }
-
-        // 7. Il pool deve avere spazio. Ultimo controllo di proposito: una
-        //    transazione invalida va respinta per quello che e', non perche'
-        //    e' arrivata quando il pool era pieno.
+        // Report backpressure only after validating the transaction.
         let weight = transaction.weight();
         if self.bytes + weight > MAX_MEMPOOL_BYTES {
             return Err(ChainError::MempoolFull {
@@ -180,7 +165,7 @@ impl Mempool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::blockchain::Blockchain;
+    use crate::blockchain::{Blockchain, GenesisConfig};
     use crate::transaction::Transaction;
     use ed25519_dalek::SigningKey;
     use rand::rngs::OsRng;
@@ -189,88 +174,78 @@ mod tests {
         SigningKey::generate(&mut OsRng)
     }
 
-    type ChainData<'a> = (
-        &'a HashMap<String, VerifyingKey>,
-        &'a HashMap<String, Amount>,
-        &'a HashMap<String, u64>,
-    );
-
-    /// Helper: extracts the fields Mempool::queue needs from a Blockchain.
-    fn chain_data(chain: &Blockchain) -> ChainData<'_> {
-        (&chain.public_keys, &chain.balances, &chain.nonces)
+    fn chain(key: &SigningKey) -> Blockchain {
+        let public = key.verifying_key();
+        Blockchain::new(
+            GenesisConfig::new(
+                "test".into(),
+                HashMap::from([("test".into(), public)]),
+                HashMap::from([
+                    ("Alice".into(), (public, 100)),
+                    ("Bob".into(), (public, 50)),
+                    ("Charlie".into(), (public, 30)),
+                ]),
+            )
+            .unwrap(),
+        )
     }
 
     #[test]
     fn queue_valid_transaction() {
         let key = alice_key();
-        let mut chain = Blockchain::new_single("test".to_string());
-        chain.add_public_key("Alice", key.verifying_key());
+        let mut chain = chain(&key);
 
         let tx = Transaction::new("Alice".to_string(), "Bob".to_string(), 30, 0, &key);
-        let mut pool = Mempool::new();
-        let (pk, bal, nonce) = chain_data(&chain);
-        let id = pool.queue(tx, pk, bal, nonce, false).unwrap();
-        assert_eq!(pool.len(), 1);
-        assert!(pool.pending.contains_key(&id));
+        let id = chain.queue_transaction(tx).unwrap();
+        assert_eq!(chain.pending_count(), 1);
+        assert_eq!(chain.pending_transactions().next().unwrap().id, id);
     }
 
     #[test]
     fn reject_duplicate_in_pool() {
         let key = alice_key();
-        let mut chain = Blockchain::new_single("test".to_string());
-        chain.add_public_key("Alice", key.verifying_key());
+        let mut chain = chain(&key);
 
         let tx = Transaction::new("Alice".to_string(), "Bob".to_string(), 30, 0, &key);
-        let mut pool = Mempool::new();
-        let (pk, bal, nonce) = chain_data(&chain);
-        pool.queue(tx.clone(), pk, bal, nonce, false).unwrap();
-        let result = pool.queue(tx, pk, bal, nonce, false);
+        chain.queue_transaction(tx.clone()).unwrap();
+        let result = chain.queue_transaction(tx);
         assert!(result.is_err());
     }
 
     #[test]
     fn reject_insufficient_funds() {
         let key = alice_key();
-        let mut chain = Blockchain::new_single("test".to_string());
-        chain.add_public_key("Alice", key.verifying_key());
+        let mut chain = chain(&key);
         // Alice starts with 100, try to send 200
         let tx = Transaction::new("Alice".to_string(), "Bob".to_string(), 200, 0, &key);
-        let mut pool = Mempool::new();
-        let (pk, bal, nonce) = chain_data(&chain);
-        let result = pool.queue(tx, pk, bal, nonce, false);
+        let result = chain.queue_transaction(tx);
         assert!(result.is_err());
     }
 
     #[test]
     fn reject_wrong_nonce() {
         let key = alice_key();
-        let mut chain = Blockchain::new_single("test".to_string());
-        chain.add_public_key("Alice", key.verifying_key());
+        let mut chain = chain(&key);
         // Nonce should be 0, but we send 5
         let tx = Transaction::new("Alice".to_string(), "Bob".to_string(), 10, 5, &key);
-        let mut pool = Mempool::new();
-        let (pk, bal, nonce) = chain_data(&chain);
-        let result = pool.queue(tx, pk, bal, nonce, false);
+        let result = chain.queue_transaction(tx);
         assert!(result.is_err());
     }
 
     #[test]
     fn drain_returns_sorted() {
         let key = alice_key();
-        let mut chain = Blockchain::new_single("test".to_string());
-        chain.add_public_key("Alice", key.verifying_key());
-        chain.add_public_key("Bob", key.verifying_key());
+        let mut chain = chain(&key);
 
         let tx1 = Transaction::new("Bob".to_string(), "Charlie".to_string(), 10, 0, &key);
         let tx2 = Transaction::new("Alice".to_string(), "Charlie".to_string(), 20, 0, &key);
 
-        let mut pool = Mempool::new();
-        let (pk, bal, nonce) = chain_data(&chain);
-        pool.queue(tx1, pk, bal, nonce, false).unwrap();
-        pool.queue(tx2, pk, bal, nonce, false).unwrap();
+        chain.queue_transaction(tx1).unwrap();
+        chain.queue_transaction(tx2).unwrap();
 
-        let drained = pool.drain();
-        assert_eq!(pool.len(), 0);
+        chain.seal_mempool("test", &key).unwrap();
+        let drained = &chain.blocks()[1].transactions;
+        assert_eq!(chain.pending_count(), 0);
         // Alice < Bob alphabetically, so Alice's tx should come first
         assert_eq!(drained[0].sender, "Alice");
         assert_eq!(drained[1].sender, "Bob");
@@ -279,16 +254,13 @@ mod tests {
     #[test]
     fn queue_considers_already_spent() {
         let key = alice_key();
-        let mut chain = Blockchain::new_single("test".to_string());
-        chain.add_public_key("Alice", key.verifying_key());
+        let mut chain = chain(&key);
         // Alice has 100. Queue 60, then try to queue another 60 → should fail.
         let tx1 = Transaction::new("Alice".to_string(), "Bob".to_string(), 60, 0, &key);
         let tx2 = Transaction::new("Alice".to_string(), "Charlie".to_string(), 60, 1, &key);
 
-        let mut pool = Mempool::new();
-        let (pk, bal, nonce) = chain_data(&chain);
-        pool.queue(tx1, pk, bal, nonce, false).unwrap();
-        let result = pool.queue(tx2, pk, bal, nonce, false);
+        chain.queue_transaction(tx1).unwrap();
+        let result = chain.queue_transaction(tx2);
         assert!(result.is_err());
     }
 }

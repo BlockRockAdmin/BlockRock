@@ -1,28 +1,22 @@
 use super::block::Block;
+use super::genesis::valid_name;
 use super::mempool::Mempool;
-use super::transaction::{Amount, Transaction, MAX_PAYLOAD_BYTES};
+use super::transaction::{Amount, Transaction, MAX_PAYLOAD_BYTES, REGISTRATION_PREFIX};
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
-use serde_json;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
+use std::io;
 use std::path::Path;
 
-/// Account allowed to create value out of nothing. Blocks are sealed by an
-/// authority, so only an authority can mint; transactions from this account
-/// carry no signature, no nonce and no balance deduction.
-pub const MINT_ACCOUNT: &str = "System";
+pub use super::genesis::{GenesisConfig, MINT_ACCOUNT};
 
-/// Genesis carries a fixed timestamp so that every node building the same
-/// initial allocation ends up with the same genesis hash and the chains stay
-/// comparable.
-const GENESIS_TIMESTAMP: u64 = 0;
+const CHAIN_FILE_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChainError {
     UnauthorizedAuthority(String),
-    UnknownAuthorityKey(String),
     AuthorityKeyMismatch(String),
     UnsealedBlock(u32),
     InvalidSeal(u32),
@@ -33,6 +27,11 @@ pub enum ChainError {
     BrokenLink(u32),
     CorruptedHash(u32),
     GenesisMismatch,
+    InvalidGenesis(String),
+    UnknownReceiver(String),
+    InvalidRegistration(String),
+    AccountAlreadyRegistered(String),
+    NonceOverflow(String),
     DuplicateTransaction(String),
     TamperedTransaction(String),
     ReservedSender(String),
@@ -70,9 +69,6 @@ impl fmt::Display for ChainError {
             ChainError::UnauthorizedAuthority(name) => {
                 write!(f, "'{}' is not an authorized authority", name)
             }
-            ChainError::UnknownAuthorityKey(name) => {
-                write!(f, "no public key registered for authority '{}'", name)
-            }
             ChainError::AuthorityKeyMismatch(name) => {
                 write!(
                     f,
@@ -92,8 +88,15 @@ impl fmt::Display for ChainError {
                 write!(f, "block {} hash does not match its content", index)
             }
             ChainError::GenesisMismatch => {
-                write!(f, "the chains do not share the same genesis block")
+                write!(f, "genesis block does not match local configuration")
             }
+            ChainError::InvalidGenesis(message) => write!(f, "invalid genesis: {message}"),
+            ChainError::UnknownReceiver(name) => write!(f, "unknown recipient '{name}'"),
+            ChainError::InvalidRegistration(name) => write!(f, "invalid registration for '{name}'"),
+            ChainError::AccountAlreadyRegistered(name) => {
+                write!(f, "'{name}' is already registered")
+            }
+            ChainError::NonceOverflow(name) => write!(f, "nonce overflow for '{name}'"),
             ChainError::DuplicateTransaction(id) => {
                 write!(f, "transaction {} is already on chain", id)
             }
@@ -144,112 +147,138 @@ impl fmt::Display for ChainError {
 
 impl std::error::Error for ChainError {}
 
-/// Balances and nonces derived by replaying blocks over the initial allocation.
+/// Accounts derived by replaying blocks over the initial allocation.
 #[derive(Debug, Clone, Default)]
 struct LedgerState {
     balances: HashMap<String, Amount>,
     nonces: HashMap<String, u64>,
+    public_keys: HashMap<String, VerifyingKey>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl LedgerState {
+    fn from_genesis(genesis: &GenesisConfig) -> Self {
+        let mut state = Self::default();
+        for (name, &(key, amount)) in genesis.accounts() {
+            state.insert_account(name.clone(), key, amount);
+        }
+        state
+    }
+
+    fn insert_account(&mut self, name: String, key: VerifyingKey, amount: Amount) {
+        self.public_keys.insert(name.clone(), key);
+        self.balances.insert(name, amount);
+    }
+
+    fn check_receiver(&self, receiver: &str) -> Result<(), ChainError> {
+        if self.public_keys.contains_key(receiver) {
+            Ok(())
+        } else {
+            Err(ChainError::UnknownReceiver(receiver.to_owned()))
+        }
+    }
+
+    fn check_signature(&self, tx: &Transaction) -> Result<(), ChainError> {
+        let key = self
+            .public_keys
+            .get(&tx.sender)
+            .ok_or_else(|| ChainError::UnknownSender(tx.sender.clone()))?;
+        if tx.verify(key) {
+            Ok(())
+        } else {
+            Err(ChainError::InvalidSignature(tx.id.clone()))
+        }
+    }
+
+    fn registration_key(
+        &self,
+        genesis: &GenesisConfig,
+        tx: &Transaction,
+    ) -> Result<VerifyingKey, ChainError> {
+        let invalid = || ChainError::InvalidRegistration(tx.sender.clone());
+        if !valid_name(&tx.sender)
+            || genesis.authorities().contains_key(&tx.sender)
+            || tx.amount != 0
+            || tx.nonce != 0
+        {
+            return Err(invalid());
+        }
+        if self.public_keys.contains_key(&tx.sender) {
+            return Err(ChainError::AccountAlreadyRegistered(tx.sender.clone()));
+        }
+        let hex = tx
+            .payload
+            .as_deref()
+            .and_then(|payload| payload.strip_prefix(REGISTRATION_PREFIX))
+            .ok_or_else(invalid)?;
+        let mut bytes = [0; 32];
+        hex::decode_to_slice(hex, &mut bytes).map_err(|_| invalid())?;
+        if hex != hex::encode(bytes) {
+            return Err(invalid());
+        }
+        let key = VerifyingKey::from_bytes(&bytes).map_err(|_| invalid())?;
+        let signature = tx
+            .signature
+            .as_ref()
+            .ok_or_else(|| ChainError::InvalidSignature(tx.id.clone()))?;
+        key.verify_strict(&tx.signing_payload(), signature)
+            .map_err(|_| ChainError::InvalidSignature(tx.id.clone()))?;
+        Ok(key)
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct Blockchain {
-    pub blocks: Vec<Block>,
-    /// Authority this node seals its own blocks with.
-    pub authority: String,
-    /// Every authority allowed to seal a block on this chain.
-    #[serde(default)]
-    pub authorities: HashSet<String>,
-    pub balances: HashMap<String, Amount>,
-    /// Allocation the chain starts from, kept so the whole state can be
-    /// recomputed by replaying blocks (needed to adopt a peer's chain).
-    #[serde(default)]
-    pub initial_balances: HashMap<String, Amount>,
-    /// Next nonce expected from each sender.
-    #[serde(default)]
-    pub nonces: HashMap<String, u64>,
-    pub public_keys: HashMap<String, VerifyingKey>,
-    /// Runtime-only index: transaction queries must not scan the entire chain.
-    #[serde(skip)]
+    genesis: GenesisConfig,
+    blocks: Vec<Block>,
+    state: LedgerState,
     transaction_index: HashMap<String, (usize, usize)>,
-    /// Pending transactions waiting to be sealed into a block. Not persisted:
-    /// on restart they are lost, which is acceptable for a best-effort layer.
-    #[serde(skip)]
-    pub mempool: Mempool,
+    mempool: Mempool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ChainFile<B> {
+    version: u32,
+    blocks: B,
 }
 
 impl Blockchain {
-    /// Creates a new chain with a single authority. Convenience wrapper for
-    /// tests and single-validator networks.
-    pub fn new_single(authority: String) -> Self {
-        Self::new(authority, HashMap::new())
-    }
-
-    /// Creates a new chain whose genesis block is sealed by `authority`.
-    /// `initial_authorities` lists additional authorities (name → public key)
-    /// that are allowed to seal blocks from the start. The local `authority`
-    /// is always included automatically.
-    pub fn new(authority: String, initial_authorities: HashMap<String, VerifyingKey>) -> Self {
-        let initial_balances = HashMap::from([
-            (MINT_ACCOUNT.to_string(), 1000),
-            ("Alice".to_string(), 100),
-            ("Bob".to_string(), 50),
-            ("Charlie".to_string(), 30),
-            ("Node1".to_string(), 50),
-            ("Node2".to_string(), 0),
-        ]);
-
-        let genesis = Block::with_timestamp(
-            0,
-            Vec::new(),
-            "0".to_string(),
-            authority.clone(),
-            GENESIS_TIMESTAMP,
-        );
-
-        let mut authorities: HashSet<String> = HashSet::from([authority.clone()]);
-        let mut public_keys: HashMap<String, VerifyingKey> = HashMap::new();
-        for (name, key) in initial_authorities {
-            authorities.insert(name.clone());
-            public_keys.insert(name, key);
-        }
-
-        let mut blockchain = Blockchain {
-            blocks: vec![genesis],
-            authorities,
-            authority,
-            balances: initial_balances.clone(),
-            initial_balances,
-            nonces: HashMap::new(),
-            public_keys,
+    pub fn new(genesis: GenesisConfig) -> Self {
+        Self {
+            blocks: vec![genesis.block()],
+            state: LedgerState::from_genesis(&genesis),
+            genesis,
             transaction_index: HashMap::new(),
             mempool: Mempool::new(),
-        };
-        blockchain.rebuild_transaction_index();
-        blockchain
+        }
     }
 
-    /// Authorizes `name` to seal blocks and records the key its seals are
-    /// verified against.
-    pub fn register_authority(&mut self, name: &str, key: VerifyingKey) {
-        self.authorities.insert(name.to_string());
-        self.public_keys.insert(name.to_string(), key);
+    pub fn genesis_config(&self) -> &GenesisConfig {
+        &self.genesis
     }
 
-    pub fn add_public_key(&mut self, name: &str, key: VerifyingKey) {
-        self.public_keys.insert(name.to_string(), key);
+    pub fn blocks(&self) -> &[Block] {
+        &self.blocks
+    }
+
+    pub fn authority_key(&self, name: &str) -> Option<&VerifyingKey> {
+        self.genesis.authorities().get(name)
     }
 
     pub fn public_key(&self, name: &str) -> Option<&VerifyingKey> {
-        self.public_keys.get(name)
+        self.state.public_keys.get(name)
+    }
+
+    pub fn pending_transactions(&self) -> impl Iterator<Item = &Transaction> {
+        self.mempool.pending_transactions()
     }
 
     /// Nonce the next transaction from `account` must carry.
     pub fn next_nonce(&self, account: &str) -> u64 {
-        self.nonces.get(account).copied().unwrap_or(0)
+        self.state.nonces.get(account).copied().unwrap_or(0)
     }
 
     pub fn balance_of(&self, account: &str) -> Amount {
-        self.balances.get(account).copied().unwrap_or(0)
+        self.state.balances.get(account).copied().unwrap_or(0)
     }
 
     pub fn genesis_hash(&self) -> Option<&str> {
@@ -260,15 +289,21 @@ impl Blockchain {
     /// **not** immediately sealed into a block; call [`seal_mempool`] to batch
     /// pending transactions into the next block.
     pub fn queue_transaction(&mut self, transaction: Transaction) -> Result<String, ChainError> {
-        if transaction.sender == MINT_ACCOUNT {
-            return Err(ChainError::ReservedSender(transaction.sender));
+        check_transaction_content(&transaction)?;
+        if transaction.is_registration() {
+            self.state.registration_key(&self.genesis, &transaction)?;
+        } else {
+            self.state.check_receiver(&transaction.receiver)?;
+            if transaction.sender == MINT_ACCOUNT {
+                return Err(ChainError::ReservedSender(transaction.sender));
+            }
+            self.state.check_signature(&transaction)?;
         }
-        let tx_exists = self.get_transaction(&transaction.id).is_some();
+        let tx_exists = self.transaction_index.contains_key(&transaction.id);
         self.mempool.queue(
             transaction,
-            &self.public_keys,
-            &self.balances,
-            &self.nonces,
+            &self.state.balances,
+            &self.state.nonces,
             tx_exists,
         )
     }
@@ -321,13 +356,9 @@ impl Blockchain {
         authority: &str,
         signing_key: &SigningKey,
     ) -> Result<u32, ChainError> {
-        if !self.authorities.contains(authority) {
-            return Err(ChainError::UnauthorizedAuthority(authority.to_string()));
-        }
         let registered = self
-            .public_keys
-            .get(authority)
-            .ok_or_else(|| ChainError::UnknownAuthorityKey(authority.to_string()))?;
+            .authority_key(authority)
+            .ok_or_else(|| ChainError::UnauthorizedAuthority(authority.to_string()))?;
         if registered != &signing_key.verifying_key() {
             return Err(ChainError::AuthorityKeyMismatch(authority.to_string()));
         }
@@ -350,12 +381,11 @@ impl Blockchain {
     pub fn try_append_block(&mut self, block: Block) -> Result<(), ChainError> {
         let expected_index = self.blocks.len() as u32;
         let previous_hash = self.last_hash();
-        let mut state = self.current_state();
+        let mut state = self.state.clone();
         let mut seen: HashSet<String> = self.transaction_index.keys().cloned().collect();
 
         verify_block(
-            &self.authorities,
-            &self.public_keys,
+            &self.genesis,
             &block,
             expected_index,
             &previous_hash,
@@ -373,18 +403,9 @@ impl Blockchain {
         if blocks.len() <= self.blocks.len() {
             return Ok(false);
         }
-        match (self.genesis_hash(), blocks.first()) {
-            (Some(ours), Some(theirs)) if ours != theirs.hash => {
-                return Err(ChainError::GenesisMismatch)
-            }
-            (_, None) => return Ok(false),
-            _ => {}
-        }
-
         let state = self.replay(&blocks)?;
         self.blocks = blocks;
-        self.balances = state.balances;
-        self.nonces = state.nonces;
+        self.state = state;
         self.rebuild_transaction_index();
         self.reconcile_mempool();
         Ok(true)
@@ -395,8 +416,12 @@ impl Blockchain {
     }
 
     pub fn get_balances(&self) -> Vec<(String, Amount)> {
-        let mut balances: Vec<(String, Amount)> =
-            self.balances.iter().map(|(k, v)| (k.clone(), *v)).collect();
+        let mut balances: Vec<(String, Amount)> = self
+            .state
+            .balances
+            .iter()
+            .map(|(k, v)| (k.clone(), *v))
+            .collect();
         balances.sort_by(|a, b| a.0.cmp(&b.0));
         balances
     }
@@ -429,7 +454,11 @@ impl Blockchain {
                 fs::create_dir_all(parent)?;
             }
         }
-        let data = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
+        let data = serde_json::to_string_pretty(&ChainFile {
+            version: CHAIN_FILE_VERSION,
+            blocks: self.blocks(),
+        })
+        .map_err(io::Error::other)?;
 
         let mut temporary = path.as_os_str().to_owned();
         temporary.push(".tmp");
@@ -438,10 +467,28 @@ impl Blockchain {
         fs::rename(temporary, path)
     }
 
-    /// Carica una blockchain da file JSON
-    pub fn load_from_file<P: AsRef<Path>>(path: P) -> std::io::Result<Self> {
+    /// Rebuilds the chain from its blocks and the locally trusted genesis.
+    pub fn load_from_file(path: impl AsRef<Path>, genesis: GenesisConfig) -> io::Result<Self> {
+        #[derive(Deserialize)]
+        struct Header {
+            version: Option<u32>,
+        }
+
         let data = fs::read_to_string(path)?;
-        let mut chain: Blockchain = serde_json::from_str(&data).map_err(std::io::Error::other)?;
+        let invalid = |error| io::Error::new(io::ErrorKind::InvalidData, error);
+        let header: Header = serde_json::from_str(&data).map_err(invalid)?;
+        if header.version != Some(CHAIN_FILE_VERSION) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unsupported chain JSON version; use a new CHAIN_PATH",
+            ));
+        }
+        let file: ChainFile<Vec<Block>> = serde_json::from_str(&data).map_err(invalid)?;
+        let mut chain = Self::new(genesis);
+        chain.state = chain
+            .replay(&file.blocks)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        chain.blocks = file.blocks;
         chain.rebuild_transaction_index();
         Ok(chain)
     }
@@ -449,15 +496,9 @@ impl Blockchain {
     fn last_hash(&self) -> String {
         self.blocks
             .last()
-            .map(|block| block.hash.clone())
-            .unwrap_or_else(|| "0".to_string())
-    }
-
-    fn current_state(&self) -> LedgerState {
-        LedgerState {
-            balances: self.balances.clone(),
-            nonces: self.nonces.clone(),
-        }
+            .expect("chain always has genesis")
+            .hash
+            .clone()
     }
 
     fn commit_block(&mut self, block: Block, state: LedgerState) {
@@ -469,8 +510,7 @@ impl Blockchain {
             self.transaction_index
                 .insert(transaction.id.clone(), (block_index, transaction_index));
         }
-        self.balances = state.balances;
-        self.nonces = state.nonces;
+        self.state = state;
         self.reconcile_mempool();
     }
 
@@ -488,31 +528,28 @@ impl Blockchain {
     }
 
     fn replay(&self, blocks: &[Block]) -> Result<LedgerState, ChainError> {
-        let mut state = LedgerState {
-            balances: self.initial_balances.clone(),
-            nonces: HashMap::new(),
-        };
+        let root = self.genesis.block();
+        if blocks.first() != Some(&root) {
+            return Err(ChainError::GenesisMismatch);
+        }
+        let mut state = LedgerState::from_genesis(&self.genesis);
         let mut seen = HashSet::new();
-        let mut previous_hash = "0".to_string();
-
-        for (index, block) in blocks.iter().enumerate() {
+        for (index, pair) in blocks.windows(2).enumerate() {
             verify_block(
-                &self.authorities,
-                &self.public_keys,
-                block,
-                index as u32,
-                &previous_hash,
+                &self.genesis,
+                &pair[1],
+                (index + 1) as u32,
+                &pair[0].hash,
                 &mut state,
                 &mut seen,
             )?;
-            previous_hash = block.hash.clone();
         }
         Ok(state)
     }
 
     fn rebuild_transaction_index(&mut self) {
         self.transaction_index.clear();
-        for (block_index, block) in self.blocks.iter().enumerate() {
+        for (block_index, block) in self.blocks.iter().enumerate().skip(1) {
             for (transaction_index, transaction) in block.transactions.iter().enumerate() {
                 self.transaction_index
                     .insert(transaction.id.clone(), (block_index, transaction_index));
@@ -525,8 +562,7 @@ impl Blockchain {
 /// `state` and `seen` are only mutated on success paths, and callers work on a
 /// copy, so a rejected block leaves the ledger untouched.
 fn verify_block(
-    authorities: &HashSet<String>,
-    public_keys: &HashMap<String, VerifyingKey>,
+    genesis: &GenesisConfig,
     block: &Block,
     expected_index: u32,
     previous_hash: &str,
@@ -546,42 +582,46 @@ fn verify_block(
         return Err(ChainError::CorruptedHash(block.index));
     }
 
-    // Genesis has no authority to seal it: it is the root of trust itself.
-    if block.index > 0 {
-        if !authorities.contains(&block.authority) {
-            return Err(ChainError::UnauthorizedAuthority(block.authority.clone()));
-        }
-        let key = public_keys
-            .get(&block.authority)
-            .ok_or_else(|| ChainError::UnknownAuthorityKey(block.authority.clone()))?;
-        if block.authority_signature.is_none() {
-            return Err(ChainError::UnsealedBlock(block.index));
-        }
-        if !block.verify_seal(key) {
-            return Err(ChainError::InvalidSeal(block.index));
-        }
+    let key = genesis
+        .authorities()
+        .get(&block.authority)
+        .ok_or_else(|| ChainError::UnauthorizedAuthority(block.authority.clone()))?;
+    if block.authority_signature.is_none() {
+        return Err(ChainError::UnsealedBlock(block.index));
+    }
+    if !block.verify_seal(key) {
+        return Err(ChainError::InvalidSeal(block.index));
     }
 
+    let mut registrations = HashMap::new();
     for transaction in &block.transactions {
-        apply_transaction(public_keys, state, seen, transaction)?;
+        check_transaction_content(transaction)?;
+        if !seen.insert(transaction.id.clone()) {
+            return Err(ChainError::DuplicateTransaction(transaction.id.clone()));
+        }
+        if transaction.is_registration() {
+            let key = state.registration_key(genesis, transaction)?;
+            if registrations
+                .insert(transaction.sender.clone(), key)
+                .is_some()
+            {
+                return Err(ChainError::AccountAlreadyRegistered(
+                    transaction.sender.clone(),
+                ));
+            }
+        } else {
+            apply_transaction(state, transaction)?;
+        }
+    }
+    for (name, key) in registrations {
+        state.insert_account(name, key, 0);
     }
     Ok(())
 }
 
-/// Validates a single transaction against the running state and applies it.
-/// Balances and nonces move as we go, so two transfers in the same block
-/// cannot both spend the same funds.
-fn apply_transaction(
-    public_keys: &HashMap<String, VerifyingKey>,
-    state: &mut LedgerState,
-    seen: &mut HashSet<String>,
-    transaction: &Transaction,
-) -> Result<(), ChainError> {
+pub(crate) fn check_transaction_content(transaction: &Transaction) -> Result<(), ChainError> {
     if !transaction.has_valid_id() {
         return Err(ChainError::TamperedTransaction(transaction.id.clone()));
-    }
-    if !seen.insert(transaction.id.clone()) {
-        return Err(ChainError::DuplicateTransaction(transaction.id.clone()));
     }
     if !transaction.payload_within_limit() {
         return Err(ChainError::PayloadTooLarge {
@@ -591,13 +631,13 @@ fn apply_transaction(
         });
     }
 
+    Ok(())
+}
+
+fn apply_transaction(state: &mut LedgerState, transaction: &Transaction) -> Result<(), ChainError> {
+    state.check_receiver(&transaction.receiver)?;
     if transaction.sender != MINT_ACCOUNT {
-        let key = public_keys
-            .get(&transaction.sender)
-            .ok_or_else(|| ChainError::UnknownSender(transaction.sender.clone()))?;
-        if !transaction.verify(key) {
-            return Err(ChainError::InvalidSignature(transaction.id.clone()));
-        }
+        state.check_signature(transaction)?;
 
         let expected = state.nonces.get(&transaction.sender).copied().unwrap_or(0);
         if transaction.nonce != expected {
@@ -624,16 +664,19 @@ fn apply_transaction(
         state
             .balances
             .insert(transaction.sender.clone(), balance - transaction.amount);
-        state
-            .nonces
-            .insert(transaction.sender.clone(), expected + 1);
+        state.nonces.insert(
+            transaction.sender.clone(),
+            expected
+                .checked_add(1)
+                .ok_or_else(|| ChainError::NonceOverflow(transaction.sender.clone()))?,
+        );
     }
 
     let credited = state
         .balances
         .get(&transaction.receiver)
         .copied()
-        .unwrap_or(0)
+        .expect("registered recipient has a balance")
         .checked_add(transaction.amount)
         .ok_or_else(|| ChainError::BalanceOverflow(transaction.receiver.clone()))?;
     state

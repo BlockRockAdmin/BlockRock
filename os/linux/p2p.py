@@ -1,13 +1,11 @@
 """Collaudo di scoperta mDNS, recupero della catena e replica fra due VM."""
 
 import argparse
-import gzip
 import http.client
 import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -15,9 +13,10 @@ from time import monotonic, sleep
 from urllib.parse import quote
 
 from checks import (
-    AUTHORITY, ERRORS, HERE, RUNS, TARGET, Failure, available_port, dump_log, genesis,
+    AUTHORITY, ERRORS, HERE, RUNS, TARGET, Failure, allocation_env, append_overlay,
+    authority_key, available_port, dump_log, fixture_accounts,
     get_json, outcome, request, require, valid_hash, vm, vm_files_available, vm_options,
-    wait_ready,
+    verify_genesis, verify_initial_accounts, wait_ready,
 )
 from sign_transfer import sign_transfer
 
@@ -30,29 +29,22 @@ DISCOVERY = re.compile(r"peer scoperto: (\S+) su /ip4/([^/]+)/tcp/\d+")
 PEER_ID = re.compile(r'Local peer id: PeerId\("([^"\s]+)"\)')
 
 
-def prepare_guests(args, work):
+def prepare_guests(args, work, accounts):
     boots = [work / role for role in ("A", "B")]
     states = [boot / "run/blockrock" for boot in boots]
-    for state, name, ip in zip(states, (AUTHORITY, FOLLOWER), IPS):
+    for state in states:
         state.mkdir(parents=True, mode=0o700)
-        (state / "vm.env").write_text(f"AUTHORITY_NAME={name}\nP2P_ADDRESS={ip}/24\n")
 
-    public_key = subprocess.check_output([FIXTURE, *states], text=True).strip()
+    public_key = subprocess.check_output([FIXTURE, states[0]], text=True).strip()
     require(valid_hash(public_key), "chiave pubblica PoA della fixture non valida")
-
-    guests = []
-    for boot, state in zip(boots, states):
-        entries = ["run/blockrock", *(str(path.relative_to(boot)) for path in sorted(state.iterdir()))]
-        overlay = subprocess.check_output(
-            ["cpio", "--quiet", "-o", "--format=newc", "--owner=0:0"],
-            input=("\n".join(entries) + "\n").encode(), cwd=boot,
+    for state, name, ip in zip(states, (AUTHORITY, FOLLOWER), IPS):
+        (state / "vm.env").write_text(
+            allocation_env(accounts) + f"GENESIS_AUTHORITY={AUTHORITY}\n"
+            f"INITIAL_AUTHORITIES={AUTHORITY}:{public_key}\n"
+            f"AUTHORITY_NAME={name}\nP2P_ADDRESS={ip}/24\n"
         )
-        image = boot / "initramfs.cpio.gz"
-        with image.open("wb") as archive, args.initramfs.open("rb") as base:
-            shutil.copyfileobj(base, archive)
-            archive.write(gzip.compress(overlay, mtime=0))
-        guests.append(argparse.Namespace(accel=args.accel, kernel=args.kernel, initramfs=image))
-    return boots, guests, public_key
+
+    return boots, [append_overlay(args, boot) for boot in boots], public_key
 
 
 def wait_blocks(guest, count, started, limit):
@@ -99,12 +91,12 @@ def submit(author, transfer, txid):
 
 def accounts(port):
     balances = get_json(port, "/balances")
-    names = {name for name, _ in balances} | {AUTHORITY}
+    names = {name for name, _ in balances}
     return balances, {name: get_json(port, f"/accounts/{quote(name, safe='')}")
                       for name in sorted(names)}
 
 
-def check_final(author, follower, history, relayed, registration, public_key):
+def check_final(author, follower, history, relayed, allocation):
     require(get_json(author[2], "/blocks") == relayed, "catene finali A e B diverse")
     require(relayed[:-1] == history, "la replica ha modificato i blocchi preesistenti")
     first = accounts(author[2])
@@ -113,9 +105,9 @@ def check_final(author, follower, history, relayed, registration, public_key):
     alice, bob = state["Alice"], state["Bob"]
     require((alice["balance"], alice["next_nonce"]) == (79, 3), f"conto Alice inatteso: {alice}")
     require((bob["balance"], bob["next_nonce"]) == (71, 0), f"conto Bob inatteso: {bob}")
-    require(alice["public_key"] == registration["public_key"], "chiave di Alice cambiata")
-    require(state[AUTHORITY]["public_key"] == public_key, "chiave pubblica PoA cambiata")
-    ids = [tx["id"] for block in relayed for tx in block["transactions"]]
+    require(alice["public_key"] == allocation["Alice"][0] and bob["public_key"] == allocation["Bob"][0],
+            "chiavi dei conti cambiate")
+    ids = [tx["id"] for block in relayed[1:] for tx in block["transactions"]]
     require(len(ids) == len(set(ids)) == 3, "le tre transazioni devono comparire una volta ciascuna")
     print("  hash A = B: " + " ".join(block["hash"] for block in relayed), flush=True)
     print("  saldo/nonce A = B: Alice 79/3, Bob 71/0; tre transazioni distinte", flush=True)
@@ -130,27 +122,25 @@ def check_logs(log_a, log_b):
             "scoperta mDNS non osservata sul link privato")
     require(f"catena adottata da {a}: 3 blocchi" in output_b, "adozione via GetChain assente su B")
     require(f"blocco 3 accettato da {a}" in output_b, "annuncio NewBlock da A assente su B")
-    require(f"'{FOLLOWER}' non e' fra le autorita'" in output_b and " sigillato " not in output_b,
+    require(f"'{FOLLOWER}' valida e sincronizza come seguace" in output_b and " sigillato " not in output_b,
             "la seriale non conferma che B si è avviato come seguace e non ha sigillato")
     print("  seriali: mDNS sul link privato, GetChain e NewBlock da A, B senza sigilli", flush=True)
 
 
 def p2p_run(args, work):
-    (boot_a, boot_b), (args_a, args_b), public_key = prepare_guests(args, work)
+    allocation = fixture_accounts(work)
+    (boot_a, boot_b), (args_a, args_b), public_key = prepare_guests(args, work, allocation)
     log_a, log_b = (boot / "console.log" for boot in (boot_a, boot_b))
     link_port = available_port()
     signed = [sign_transfer(work, nonce) for nonce in range(3)]
-    registration = signed[0][0]
-    require(all(item[0] == registration for item in signed), "chiave di Alice cambiata tra i nonce")
 
     with vm(args_a, boot_a, log_a, peer_link=("listen", link_port, MACS[0])) as author:
         process, started, port = author
         history = wait_ready(process, port, started, 30, 30, 1)
-        require(get_json(port, f"/accounts/{AUTHORITY}")["public_key"] == public_key,
-                "A ha caricato una chiave PoA diversa dalla fixture")
-        registered = get_json(port, "/accounts", registration)
-        require(registered["public_key"] == registration["public_key"], "registrazione Alice fallita")
-        for index, (_, transfer, txid) in enumerate(signed[:2], start=1):
+        require(authority_key(log_a) == public_key, "chiave PoA di A diversa dalla fixture")
+        verify_genesis(history, public_key, allocation)
+        verify_initial_accounts(port, allocation, work)
+        for index, (transfer, txid) in enumerate(signed[:2], start=1):
             started = submit(author, transfer, txid)
             blocks, elapsed = wait_blocks(author, index + 1, started, 20)
             require(blocks[:-1] == history, "A ha modificato i blocchi preesistenti")
@@ -161,14 +151,15 @@ def p2p_run(args, work):
         with vm(args_b, boot_b, log_b, peer_link=("connect", link_port, MACS[1])) as follower:
             synced, elapsed = wait_blocks(follower, 3, follower[1], 30)
             require(synced == history, "B ha recuperato una catena diversa dallo storico di A")
+            require(authority_key(log_b) == public_key, "chiave PoA di B diversa dalla fixture")
             print(f"  B ha recuperato la catena in {elapsed:.3f} s dal lancio (limite 30 s)", flush=True)
 
-            _, transfer, txid = signed[2]
+            transfer, txid = signed[2]
             started = submit(author, transfer, txid)
             relayed, elapsed = wait_blocks(follower, 4, started, 15)
             check_block(relayed[-1], history[-1], transfer, txid)
             print(f"  B ha ricevuto il nonce 2 in {elapsed:.3f} s dall'invio REST (limite 15 s)", flush=True)
-            check_final(author, follower, history, relayed, registration, public_key)
+            check_final(author, follower, history, relayed, allocation)
     check_logs(log_a, log_b)
 
 

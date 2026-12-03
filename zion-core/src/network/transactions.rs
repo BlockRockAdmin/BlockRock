@@ -3,7 +3,6 @@
 
 use blockrock_core::blockchain::{Blockchain, ChainError};
 use blockrock_core::transaction::Transaction;
-use ed25519_dalek::VerifyingKey;
 use libp2p::request_response::{Event, Message, OutboundRequestId};
 use libp2p::{PeerId, Swarm};
 use serde::{Deserialize, Serialize};
@@ -13,6 +12,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use tracing::warn;
 
+use crate::registration::RegistrationPolicy;
+
 use super::p2p::{MyBehaviour, TransactionEvent};
 
 pub const GOSSIP_INTERVAL: Duration = Duration::from_millis(500);
@@ -21,11 +22,10 @@ const RECEIPT_TTL: Duration = Duration::from_secs(crate::ledger::BLOCK_TIME.as_s
 const MAX_INFLIGHT_PER_PEER: usize = 16;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TransactionAnnouncement {
     pub genesis_hash: String,
     pub transaction: Transaction,
-    /// Only the sender's key, never an authority set or unrelated accounts.
-    pub sender_key: VerifyingKey,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,46 +37,31 @@ pub enum TransactionResponse {
     Rejected,
 }
 
-/// Learning an unknown sender key is atomic with admission to the mempool.
-/// A rejected packet cannot reserve a name or change the authority set.
 pub fn apply_transaction(
     chain: &mut Blockchain,
     announcement: TransactionAnnouncement,
+    policy: &RegistrationPolicy,
 ) -> Result<TransactionResponse, ChainError> {
     if chain.genesis_hash() != Some(announcement.genesis_hash.as_str()) {
         return Err(ChainError::GenesisMismatch);
     }
-    let sender = announcement.transaction.sender.clone();
-    let known_key = chain.public_key(&sender).copied();
-    if known_key.is_none() && chain.authorities.contains(&sender) {
-        // A transaction cannot establish the identity of a trusted validator.
-        return Err(ChainError::UnknownSender(sender));
-    }
-    if known_key.is_some_and(|key| key != announcement.sender_key) {
-        return Err(ChainError::InvalidSignature(announcement.transaction.id));
-    }
-    if known_key.is_none() {
-        chain.add_public_key(&sender, announcement.sender_key);
-    }
-    let committed = chain
-        .get_transaction(&announcement.transaction.id)
-        .is_some();
-    match chain.queue_transaction(announcement.transaction) {
-        Ok(_) => Ok(TransactionResponse::Accepted),
-        Err(error) => {
-            if known_key.is_none() {
-                chain.public_keys.remove(&sender);
-            }
-            if matches!(error, ChainError::DuplicateTransaction(_)) {
-                Ok(if committed {
-                    TransactionResponse::Confirmed
-                } else {
-                    TransactionResponse::Known
-                })
-            } else {
-                Err(error)
-            }
+    let transaction = announcement.transaction;
+    if transaction.is_registration() {
+        if !policy.allows_gossip() {
+            return Ok(TransactionResponse::Rejected);
         }
+        if chain.get_transaction(&transaction.id).as_ref() == Some(&transaction) {
+            return Ok(TransactionResponse::Confirmed);
+        }
+    }
+    match chain.queue_transaction(transaction) {
+        Ok(_) => Ok(TransactionResponse::Accepted),
+        Err(ChainError::DuplicateTransaction(id)) => Ok(if chain.get_transaction(&id).is_some() {
+            TransactionResponse::Confirmed
+        } else {
+            TransactionResponse::Known
+        }),
+        Err(error) => Err(error),
     }
 }
 
@@ -90,6 +75,7 @@ struct InFlight {
 /// the peer is connected. One in-flight nonce per sender avoids reordering.
 #[derive(Default)]
 pub struct TransactionGossip {
+    policy: RegistrationPolicy,
     known: HashMap<PeerId, HashMap<String, Instant>>,
     in_flight: HashMap<OutboundRequestId, InFlight>,
     retry_after: HashMap<PeerId, HashMap<String, Instant>>,
@@ -97,6 +83,13 @@ pub struct TransactionGossip {
 }
 
 impl TransactionGossip {
+    pub fn new(policy: RegistrationPolicy) -> Self {
+        Self {
+            policy,
+            ..Self::default()
+        }
+    }
+
     /// Called on the timer, connection changes and protocol events. Re-reading
     /// the mempool also backfills newly connected peers, without an API queue
     /// that could silently discard an accepted transaction.
@@ -106,7 +99,7 @@ impl TransactionGossip {
         chain: &Blockchain,
         peers: &HashSet<PeerId>,
     ) {
-        let mut pending: Vec<_> = chain.mempool.pending_transactions().collect();
+        let mut pending: Vec<_> = chain.pending_transactions().collect();
         pending.sort_by(|a, b| a.sender.cmp(&b.sender).then(a.nonce.cmp(&b.nonce)));
         let ids: HashSet<_> = pending.iter().map(|tx| tx.id.as_str()).collect();
         self.known.retain(|peer, known| {
@@ -155,15 +148,11 @@ impl TransactionGossip {
                     senders.insert(tx.sender.clone());
                     continue;
                 }
-                let Some(sender_key) = chain.public_key(&tx.sender) else {
-                    continue;
-                };
                 let request_id = swarm.behaviour_mut().transactions.send_request(
                     peer,
                     TransactionAnnouncement {
                         genesis_hash: genesis.to_owned(),
                         transaction: (*tx).clone(),
-                        sender_key: *sender_key,
                     },
                 );
                 self.in_flight.insert(
@@ -191,7 +180,8 @@ impl TransactionGossip {
                 Message::Request {
                     request, channel, ..
                 } => {
-                    let result = apply_transaction(&mut *blockchain.lock().await, request);
+                    let result =
+                        apply_transaction(&mut *blockchain.lock().await, request, &self.policy);
                     let response = match result {
                         Ok(response) => response,
                         Err(ChainError::MempoolFull { .. }) => TransactionResponse::Busy,
@@ -278,8 +268,18 @@ mod tests {
 
     fn queued() -> (Blockchain, SigningKey) {
         let key = SigningKey::generate(&mut OsRng);
-        let mut chain = Blockchain::new_single("validator".into());
-        chain.add_public_key("Alice", key.verifying_key());
+        let public = key.verifying_key();
+        let mut chain = Blockchain::new(
+            blockrock_core::genesis::GenesisConfig::new(
+                "validator".into(),
+                HashMap::from([("validator".into(), public)]),
+                HashMap::from([
+                    ("Alice".into(), (public, 100)),
+                    ("Bob".into(), (public, 50)),
+                ]),
+            )
+            .unwrap(),
+        );
         for nonce in 0..2 {
             chain
                 .queue_transaction(Transaction::new(
@@ -319,7 +319,6 @@ mod tests {
                 },
             )
             .await;
-        chain.add_public_key("Bob", key.verifying_key());
         chain
             .queue_transaction(Transaction::new("Bob".into(), "Bob".into(), 0, 0, &key))
             .unwrap();

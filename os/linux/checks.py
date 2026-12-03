@@ -2,18 +2,22 @@
 
 import argparse
 from contextlib import contextmanager
+import gzip
+import hashlib
 import http.client
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
+import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 
-from sign_transfer import sign_transfer
+from sign_transfer import public_key, sign_registration, sign_transfer, signing_payload
 
 
 HERE = Path(__file__).resolve().parent
@@ -77,12 +81,81 @@ def valid_hash(value):
 def genesis(blocks):
     first = blocks[0]
     require(
-        first["index"] == 0 and first["previous_hash"] == "0"
-        and first["authority"] == AUTHORITY and first["transactions"] == []
+        first["index"] == 0 and first["timestamp"] == 0 and first["previous_hash"] == "0"
+        and first["authority"] == AUTHORITY and len(first["transactions"]) == 1
         and first["authority_signature"] is None and valid_hash(first["hash"]),
         f"genesi inattesa: {first!r}",
     )
+    record = first["transactions"][0]
+    require(
+        record["sender"] == record["receiver"] == "Genesis" and record["amount"] == 0
+        and record["nonce"] == 0 and record["signature"] is None and valid_hash(record["payload"]),
+        f"record di genesi inatteso: {record!r}",
+    )
     return first
+
+
+def verify_genesis(blocks, key, accounts):
+    def name(value):
+        data = value.encode("utf-8")
+        return struct.pack("<Q", len(data)) + data
+
+    encoded = (b"blockrock.genesis.v1" + name(AUTHORITY) + struct.pack("<Q", 1)
+               + name(AUTHORITY) + bytes.fromhex(key) + struct.pack("<Q", len(accounts)))
+    for account, (public, balance) in sorted(accounts.items()):
+        encoded += name(account) + bytes.fromhex(public) + struct.pack("<Q", balance)
+    digest = hashlib.sha256(encoded).hexdigest()
+    txid = hashlib.sha256(signing_payload("Genesis", "Genesis", 0, 0, digest)).hexdigest()
+    preimage = (struct.pack("<IQ", 0, 0) + txid.encode() + b"GenesisGenesis"
+                + struct.pack("<QQ", 0, 0) + b"0" + AUTHORITY.encode())
+    expected = hashlib.blake2b(preimage).hexdigest()[:64]
+    block = genesis(blocks)
+    record = block["transactions"][0]
+    require((record["payload"], record["id"], block["hash"]) == (digest, txid, expected),
+            f"la genesi non corrisponde alla configurazione: {block!r}")
+    return block
+
+
+def authority_key(log):
+    match = re.search(rf"autorità PoA {AUTHORITY}: ([0-9a-f]{{64}})",
+                      log.read_text(errors="replace"))
+    require(match, "chiave pubblica PoA assente sulla seriale")
+    return match[1]
+
+
+def fixture_accounts(work):
+    return {"Alice": (public_key(work, "alice"), 100), "Bob": (public_key(work, "bob"), 50)}
+
+
+def allocation_env(accounts):
+    entries = ",".join(f"{account}:{key}:{amount}" for account, (key, amount) in accounts.items())
+    return f"GENESIS_ACCOUNTS={entries}\nREGISTRATION_POLICY=open\n"
+
+
+def append_overlay(args, boot):
+    state = boot / "run/blockrock"
+    entries = ["run/blockrock", *(str(path.relative_to(boot)) for path in sorted(state.iterdir()))]
+    overlay = subprocess.check_output(
+        ["cpio", "--quiet", "-o", "--format=newc", "--owner=0:0"],
+        input=("\n".join(entries) + "\n").encode(), cwd=boot,
+    )
+    image = boot / "initramfs.cpio.gz"
+    with image.open("wb") as archive, args.initramfs.open("rb") as base:
+        shutil.copyfileobj(base, archive)
+        archive.write(gzip.compress(overlay, mtime=0))
+    return argparse.Namespace(accel=args.accel, kernel=args.kernel, initramfs=image)
+
+
+def verify_initial_accounts(port, accounts, work):
+    for name, (key, amount) in accounts.items():
+        state = get_json(port, f"/accounts/{name}")
+        require((state["public_key"], state["balance"], state["next_nonce"]) == (key, amount, 0),
+                f"conto di genesi inatteso: {state}")
+    attempt = sign_registration(work, "Alice", "intruder")
+    status, data = request(port, "/accounts", attempt)
+    require(status == 409, f"registrazione concorrente su Alice: HTTP {status}, risposta {data!r}")
+    require(get_json(port, "/accounts/Alice")["public_key"] == accounts["Alice"][0],
+            "chiave di Alice cambiata dopo la registrazione concorrente")
 
 
 def wait_ready(process, port, started, limit, observation, count):
@@ -162,7 +235,7 @@ def host_in_netns():
         return outcome("baseline host", 0)
 
     passed = 0
-    reference = None
+    roots = set()
     for run in range(1, RUNS + 1):
         print(f"Host {run}/{RUNS}", flush=True)
         with TemporaryDirectory(prefix="blockrock-host-", dir="/tmp") as directory:
@@ -182,12 +255,14 @@ def host_in_netns():
                 }
                 with launch([TARGET / "release/node"], work, log, env) as (process, started):
                     blocks = wait_ready(process, port, started, 10, 10, 1)
-                    require(reference is None or blocks[0] == reference, "genesi cambiata")
-                    reference = blocks[0]
+                    root = verify_genesis(blocks, authority_key(log), {})["hash"]
+                    require(root not in roots, "genesi riusata con una chiave PoA effimera")
+                    roots.add(root)
+                    require(get_json(port, "/balances") == [], "genesi di default con conti")
                     process.terminate()
                     require(process.wait(timeout=10) == 0, "SIGTERM: uscita del nodo non pulita")
                     require("nodo arrestato" in log.read_text(), "manca la conferma del nodo")
-                print(f"  genesi {reference['hash']}, SIGTERM e uscita 0", flush=True)
+                print(f"  genesi {root}, SIGTERM e uscita 0", flush=True)
                 passed += 1
             except ERRORS as error:
                 print(f"  FALLITO: {error}", flush=True)
@@ -253,7 +328,7 @@ def ready_vm(args, process, port, started, count):
 
 def direct(args):
     passed = 0
-    reference = None
+    roots = set()
     for run in range(1, RUNS + 1):
         print(f"RAM {run}/{RUNS} ({args.accel}, limite 30 s)", flush=True)
         with TemporaryDirectory(prefix="blockrock-vm-", dir="/tmp") as directory:
@@ -262,9 +337,11 @@ def direct(args):
             try:
                 with vm(args, work, log) as (process, started, port):
                     blocks = ready_vm(args, process, port, started, 1)
-                    require(reference is None or blocks[0] == reference, "genesi cambiata")
-                    reference = blocks[0]
-                    print(f"  genesi {reference['hash']}", flush=True)
+                    root = verify_genesis(blocks, authority_key(log), {})["hash"]
+                    require(root not in roots, "genesi riusata con una chiave PoA effimera")
+                    roots.add(root)
+                    require(get_json(port, "/balances") == [], "genesi di default con conti")
+                    print(f"  genesi {root}", flush=True)
                 passed += 1
             except ERRORS as error:
                 print(f"  FALLITO: {error}", flush=True)
@@ -272,9 +349,9 @@ def direct(args):
     return outcome(f"boot RAM {args.accel}", passed)
 
 
-def snapshot(port, blocks, registration, submitted, txid):
+def snapshot(port, blocks, accounts, key, submitted, txid):
     require(len(blocks) == 2, "attesi genesi e un solo blocco firmato")
-    first = genesis(blocks)
+    first = verify_genesis(blocks, key, accounts)
     tip = blocks[1]
     require(
         tip["index"] == 1 and tip["previous_hash"] == first["hash"]
@@ -291,25 +368,18 @@ def snapshot(port, blocks, registration, submitted, txid):
 
     alice = get_json(port, "/accounts/Alice")
     bob = get_json(port, "/accounts/Bob")
-    poa = get_json(port, f"/accounts/{AUTHORITY}")
     require(alice["balance"] == 93 and alice["next_nonce"] == 1, f"conto Alice inatteso: {alice}")
     require(bob["balance"] == 57 and bob["next_nonce"] == 0, f"conto Bob inatteso: {bob}")
-    require(alice["public_key"] == registration["public_key"], "chiave del mittente cambiata")
-    require(valid_hash(poa["public_key"]), "chiave pubblica PoA assente o malformata")
+    require(alice["public_key"] == accounts["Alice"][0] and bob["public_key"] == accounts["Bob"][0],
+            "chiavi dei conti cambiate")
     print(f"  punta {tip['index']} {tip['hash']}, tx {txid}", flush=True)
     print(f"  saldo/nonce Alice {alice['balance']}/{alice['next_nonce']}, "
-          f"Bob {bob['balance']}/{bob['next_nonce']}, PoA {poa['public_key']}", flush=True)
-    return (blocks, alice, bob, poa)
+          f"Bob {bob['balance']}/{bob['next_nonce']}, PoA {key}", flush=True)
+    return (blocks, alice, bob, key)
 
 
 def submit_transfer(port, work):
-    alice = get_json(port, "/accounts/Alice")
-    bob = get_json(port, "/accounts/Bob")
-    require((alice["balance"], alice["next_nonce"], bob["balance"]) == (100, 0, 50),
-            "allocazione iniziale inattesa")
-    registration, submitted, txid = sign_transfer(work, alice["next_nonce"])
-    registered = get_json(port, "/accounts", registration)
-    require(registered["public_key"] == registration["public_key"], "registrazione Alice fallita")
+    submitted, txid = sign_transfer(work, 0)
     accepted = get_json(port, "/transactions", submitted)
     require(accepted["id"] == txid, f"ID REST inatteso: {accepted!r}")
     started = monotonic()
@@ -318,7 +388,7 @@ def submit_transfer(port, work):
         if len(blocks) != 1:
             print(f"  conferma transazione in {monotonic() - started:.3f} s dall'accettazione",
                   flush=True)
-            return blocks, registration, submitted, txid
+            return blocks, submitted, txid
         sleep(0.25)
     raise Failure("transazione non confermata entro 20 s dall'accettazione")
 
@@ -329,6 +399,12 @@ def reboot(args):
         work = Path(directory)
         disk = work / "data.raw"
         try:
+            accounts = fixture_accounts(work)
+            overlay = work / "overlay"
+            state = overlay / "run/blockrock"
+            state.mkdir(parents=True, mode=0o700)
+            (state / "vm.env").write_text(allocation_env(accounts))
+            guest = append_overlay(args, overlay)
             subprocess.run(["bash", HERE / "mkdata.sh", disk], check=True)
         except ERRORS as error:
             print(f"  FALLITO: {error}", flush=True)
@@ -340,11 +416,14 @@ def reboot(args):
             boot.mkdir()
             log = boot / "console.log"
             try:
-                with vm(args, boot, log, disk) as (process, started, port):
+                with vm(guest, boot, log, disk) as (process, started, port):
                     blocks = ready_vm(args, process, port, started, 1 if run == 0 else 2)
+                    key = authority_key(log)
                     if run == 0:
-                        blocks, registration, submitted, txid = submit_transfer(port, work)
-                    state = snapshot(port, blocks, registration, submitted, txid)
+                        verify_genesis(blocks, key, accounts)
+                        verify_initial_accounts(port, accounts, work)
+                        blocks, submitted, txid = submit_transfer(port, work)
+                    state = snapshot(port, blocks, accounts, key, submitted, txid)
                     if run == 0:
                         reference = state
                     else:

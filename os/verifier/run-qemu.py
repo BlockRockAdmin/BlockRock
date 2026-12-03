@@ -83,8 +83,8 @@ def run_guest(accel, elf, brau, brpf):
 
 def test_corpus(args, work):
     manifest = json.loads((FIXTURES / "manifest.json").read_bytes())
-    if len(manifest) != 39:
-        raise RuntimeError(f"manifest con {len(manifest)} casi, attesi 39")
+    if len(manifest) != 41:
+        raise RuntimeError(f"manifest con {len(manifest)} casi, attesi 41")
     profiles = {}
     passed = 0
     for case in manifest:

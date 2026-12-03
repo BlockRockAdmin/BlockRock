@@ -1,6 +1,4 @@
-use blockrock_core::blockchain::Blockchain;
-use ed25519_dalek::VerifyingKey;
-use std::collections::HashMap;
+use blockrock_core::blockchain::{Blockchain, GenesisConfig};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -21,19 +19,11 @@ impl ChainStore {
         &self.path
     }
 
-    /// Loads the persisted chain, or starts a new one whose genesis is sealed
-    /// by `authority`. `initial_authorities` lists additional validators to
-    /// bootstrap at genesis; it is only used when creating a new chain.
-    pub fn load_or_create(
-        &self,
-        authority: &str,
-        initial_authorities: HashMap<String, VerifyingKey>,
-    ) -> io::Result<Blockchain> {
-        match Blockchain::load_from_file(&self.path) {
+    /// Replays the persisted blocks against the local genesis, or starts a new chain.
+    pub fn load_or_create(&self, genesis: GenesisConfig) -> io::Result<Blockchain> {
+        match Blockchain::load_from_file(&self.path, genesis.clone()) {
             Ok(chain) => Ok(chain),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                Ok(Blockchain::new(authority.to_string(), initial_authorities))
-            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Blockchain::new(genesis)),
             Err(error) => Err(error),
         }
     }

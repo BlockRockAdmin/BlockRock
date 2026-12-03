@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -110,7 +109,9 @@ impl TransactionService for MyTransactionService {
         )
         .await
         .map_err(|error| match error {
-            SubmitError::Rejected(message) => Status::invalid_argument(message),
+            SubmitError::Rejected(_) | SubmitError::RegistrationEndpoint => {
+                Status::invalid_argument(error.to_string())
+            }
             // ResourceExhausted, non InvalidArgument: e' il codice che le retry
             // policy gRPC riconoscono come ritentabile.
             SubmitError::Busy(message) => Status::resource_exhausted(message),
@@ -130,7 +131,7 @@ impl TransactionService for MyTransactionService {
         let name = request.into_inner().name;
         let blockchain = self.context.blockchain.lock().await;
 
-        if blockchain.public_key(&name).is_none() && !blockchain.balances.contains_key(&name) {
+        if blockchain.public_key(&name).is_none() {
             return Err(Status::not_found(format!("unknown account '{}'", name)));
         }
 
@@ -149,7 +150,7 @@ impl TransactionService for MyTransactionService {
         _request: Request<BalancesRequest>,
     ) -> Result<Response<BalancesResponse>, Status> {
         let blockchain = self.context.blockchain.lock().await;
-        let balances: HashMap<String, u64> = blockchain.balances.clone();
+        let balances = blockchain.get_balances().into_iter().collect();
         Ok(Response::new(BalancesResponse { balances }))
     }
 
@@ -159,7 +160,7 @@ impl TransactionService for MyTransactionService {
     ) -> Result<Response<BlocksResponse>, Status> {
         let blockchain = self.context.blockchain.lock().await;
         Ok(Response::new(BlocksResponse {
-            blocks: blockchain.blocks.iter().map(block_message).collect(),
+            blocks: blockchain.blocks().iter().map(block_message).collect(),
         }))
     }
 }
