@@ -81,6 +81,23 @@ def run_guest(accel, elf, brau, brpf):
     )
 
 
+def test_case(args, case, brau, brpf, version):
+    name = case["name"]
+    try:
+        line, outcome, index, blocks, _, serial_ms, exit_ms, rc = run_guest(
+            args.accel, args.elf, brau, brpf
+        )
+        print(f"v{version} {name}: {line} serial_ms={serial_ms:.3f} exit_ms={exit_ms:.3f} rc={rc}", flush=True)
+        expected = (case["outcome"], case["block_index"])
+        expected_blocks = case.get("blocks", index)
+        if (outcome, index) != expected or (expected_blocks is not None and blocks != expected_blocks):
+            raise RuntimeError(f"attesi esito/indice {expected!r}, blocks={expected_blocks}")
+        return True
+    except RuntimeError as error:
+        print(f"FAIL v{version} {name}: {error}", flush=True)
+        return False
+
+
 def test_corpus(args, work):
     manifest = json.loads((FIXTURES / "manifest.json").read_bytes())
     if len(manifest) != 41:
@@ -88,7 +105,6 @@ def test_corpus(args, work):
     profiles = {}
     passed = 0
     for case in manifest:
-        name = case["name"]
         profile = case["profile"]
         if profile not in profiles:
             brpf = work / f"{len(profiles)}.brpf"
@@ -98,23 +114,25 @@ def test_corpus(args, work):
         if "pad_to_bytes" in case:
             size = case["pad_to_bytes"]
             if size < brau.stat().st_size:
-                raise RuntimeError(f"{name}: pad_to_bytes minore del file")
+                raise RuntimeError(f"{case['name']}: pad_to_bytes minore del file")
             brau = Path(shutil.copyfile(brau, work / "padded.brau"))
             with brau.open("r+b") as padded:
                 padded.truncate(size)
-        try:
-            line, outcome, index, blocks, _, serial_ms, exit_ms, rc = run_guest(
-                args.accel, args.elf, brau, profiles[profile]
-            )
-            print(f"{name}: {line} serial_ms={serial_ms:.3f} exit_ms={exit_ms:.3f} rc={rc}", flush=True)
-            expected = (case["outcome"], case["block_index"])
-            if (outcome, index) != expected or (index is not None and blocks != index):
-                raise RuntimeError(f"attesi esito/indice {expected!r}")
-            passed += 1
-        except RuntimeError as error:
-            print(f"FAIL {name}: {error}", flush=True)
-    print(f"Parità QEMU {args.accel}: {passed}/{len(manifest)}")
-    return passed == len(manifest)
+        passed += test_case(args, case, brau, profiles[profile], 1)
+    print(f"Parità QEMU {args.accel} BRPF v1: {passed}/{len(manifest)}")
+    legacy_ok = passed == len(manifest)
+
+    corpus = os.environ.get("BLOCKROCK_REPLAY_CORPUS")
+    if corpus is None:
+        return legacy_ok
+    corpus = Path(corpus)
+    replay = json.loads((corpus / "manifest.json").read_bytes())
+    passed = sum(
+        test_case(args, case, corpus / case["brau"], corpus / case["profile"], 2)
+        for case in replay
+    )
+    print(f"Parità QEMU {args.accel} BRPF v2: {passed}/{len(replay)}")
+    return legacy_ok and passed == len(replay)
 
 
 def segment_sizes(elf):
@@ -136,9 +154,11 @@ def bench(args, work):
     subprocess.run([args.host_tool, work], check=True)
     brau = work / "bench.brau"
     brpf = work / "bench.brpf"
+    if brpf.read_bytes()[:6] != b"BRPF\x02\x00":
+        raise RuntimeError("il benchmark richiede un profilo BRPF v2")
     size = args.elf.stat().st_size
     loads = segment_sizes(args.elf)
-    print(f"accel={args.accel} runs={args.runs} elf_bytes={size} brau_bytes={brau.stat().st_size} brpf_bytes={brpf.stat().st_size}")
+    print(f"accel={args.accel} runs={args.runs} brpf_version=2 elf_bytes={size} brau_bytes={brau.stat().st_size} brpf_bytes={brpf.stat().st_size}")
     for address, filesz, memsz in loads:
         print(f"PT_LOAD paddr=0x{address:x} filesz={filesz} memsz={memsz}")
     print(f"PT_LOAD memsz_total={sum(memsz for _, _, memsz in loads)}", flush=True)

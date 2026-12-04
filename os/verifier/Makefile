@@ -25,9 +25,14 @@ all:
 	wc -c "$(ELF)"
 
 test: all
-	$(CARGO) test --offline --locked -- --nocapture
 	$(CARGO) build --offline --locked --manifest-path $(WORKSPACE) -p blockrock-core-lib --example profile_brpf
-	PYTHON="$(PYTHON)" QEMU="$(QEMU)" ./test-qemu.sh "$(ACCEL)" "$(ELF)" "$(CARGO_TARGET_DIR)/debug/examples/profile_brpf"
+	@set -eu; \
+		BLOCKROCK_REPLAY_CORPUS=$$(mktemp -d); export BLOCKROCK_REPLAY_CORPUS; \
+		trap 'rm -rf -- "$$BLOCKROCK_REPLAY_CORPUS"' EXIT; \
+		$(CARGO) test --offline --locked --manifest-path $(WORKSPACE) -p blockrock-core-lib \
+			--test audit_vectors generate_replay_corpus; \
+		$(CARGO) test --offline --locked -- --include-ignored --nocapture; \
+		PYTHON="$(PYTHON)" QEMU="$(QEMU)" ./test-qemu.sh "$(ACCEL)" "$(ELF)" "$(CARGO_TARGET_DIR)/debug/examples/profile_brpf"
 
 bench: all
 	$(CARGO) build --offline --locked --manifest-path $(WORKSPACE) -p blockrock-core-lib --example verifier_bench_fixture

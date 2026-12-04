@@ -1,9 +1,11 @@
 # Revisore bare-metal di BlockRock
 
-Il guest x86-64 verifica un export BRAU v1 partendo dalla genesi e dalle
-chiavi PoA di un profilo fidato separato. Controlla framing, indici, link,
-hash, sigilli PoA, ID delle transazioni e checkpoint facoltativo. Il replay
-contabile resta una funzione del nodo. [Contratto BRAU e BRPF v1](../../docs/formato-revisore-v1.md)
+Il guest x86-64 verifica un export BRAU v1 a partire da un profilo fidato
+separato. Con BRPF v2 verifica la genesi rispetto alla configurazione e
+riproduce il registro dei conti blocco per blocco, incluse firme dei
+mittenti, registrazioni, nonce e saldi. Con BRPF v1 verifica framing,
+indici, link, hash, sigilli PoA, ID e checkpoint facoltativo.
+[Specifica BRAU e BRPF](../../docs/formato-revisore-v1.md)
 
 Il revisore usa Rust `no_std` e lavora su slice senza allocazioni. Il crate
 ha un workspace Cargo proprio. L’header Multiboot 1 e la transizione al
@@ -31,16 +33,22 @@ nell’involucro ELF32 stripped per il caricatore Multiboot di QEMU, poi lo
 valida con `grub-file --is-x86-multiboot`. Il codice entra in modalità
 protetta a 32 bit e passa a long mode. Curve25519 usa il backend scalare.
 
-`make test` confronta esito e indice con tutti i casi del manifest, prima
-sull’host e poi in QEMU. Verifica inoltre che ogni VM emetta una sola riga
-COM1 e termini entro 5 secondi con il codice atteso. Per usare KVM, passare
-`ACCEL=kvm` su una macchina con accesso a `/dev/kvm`.
+`make test` verifica sull’host e in QEMU il manifest v1 e il corpus v2
+generato dal replay di `blockrock-core`. Verifica anche che ogni VM emetta
+una sola riga COM1 e termini entro 5 secondi con il codice atteso.
+Per usare KVM, passare `ACCEL=kvm` su una macchina con accesso a `/dev/kvm`.
+Il comando `cargo test` diretto esegue il corpus v1. Il test di parità
+v2 usa `BLOCKROCK_REPLAY_CORPUS`, impostato da `make test`.
+
+BRPF v2 ammette fino a 8.192 conti, fra genesi e registrazioni.
+`account_limit` indica il primo blocco oltre la capacità. Le tabelle
+del replay sono in `.bss` e usano 2 MiB.
 
 ## Avvio con un export e un profilo
 
 ```sh
-cargo run --offline --locked -p blockrock-core-lib --example profile_brpf -- \
-  profile.json profile.brpf
+cargo run --offline --locked -p blockrock-core-lib --example profile_brpf_v2 -- \
+  blockrock-core/tests/fixtures/audit/profile-v2.json profile.brpf
 
 qemu-system-x86_64 -machine pc -accel tcg -m 64M -smp 1 \
   -nodefaults -display none -monitor none -serial stdio -nic none -no-reboot \
@@ -50,7 +58,8 @@ qemu-system-x86_64 -machine pc -accel tcg -m 64M -smp 1 \
 ```
 
 Il primo modulo contiene l’export e il secondo il profilo fidato, da
-ottenere da una fonte indipendente. La riga seriale ha la forma seguente.
+ottenere da una fonte indipendente. Per convertire un profilo v1 usare
+l’esempio `profile_brpf`. La riga seriale ha la forma seguente.
 
 ```text
 BRAU_RESULT <outcome> <block_index|-> blocks=<n> tsc=<ticks>
@@ -70,19 +79,29 @@ make -C os/verifier bench ACCEL=kvm RUNS=30
 ```
 
 L’esempio host genera la genesi e 100 blocchi PoA firmati, ciascuno con un
-trasferimento firmato da Alice a Bob, e un profilo con checkpoint della
-punta. Il runner misura il tempo host dal lancio di QEMU alla ricezione del
+trasferimento firmato da Alice a Bob, e un profilo BRPF v2 con checkpoint
+della punta. Il runner misura il tempo host dal lancio di QEMU alla ricezione del
 primo fine riga seriale con un orologio monotono. Stampa i singoli campioni,
 il p95 per rango e il delta TSC. Riporta separatamente le dimensioni dell’ELF,
 dei due moduli e la somma di `p_memsz` dei segmenti `PT_LOAD`.
 
-Misure del 29/11/2026, QEMU 10.0, 1 vCPU, 64 MiB, catena di 101 blocchi (genesi + 100):
+Misure del 04/12/2026 su QEMU 10.0.13 con TCG, un i9-13900H, 1 vCPU e
+64 MiB di RAM guest. Tutti e cinque gli avvii accettano i 101 blocchi
+(40.899 byte BRAU, 209 byte BRPF v2).
 
-| Prova | Esito | Riga seriale dal lancio di QEMU |
-| --- | --- | --- |
-| Parità sull'host | 39/39 | — |
-| Parità in QEMU con KVM | 39/39 | 40–60 ms per caso |
-| 30 avvii con KVM | 30/30 `ok`, 101 blocchi | mediana 57,8 ms, p95 66,9 ms |
+| Misura | Mediana | p95 |
+| --- | ---: | ---: |
+| Da lancio QEMU a riga COM1 | 272,141 ms | 286,747 ms |
+| Delta TSC del replay | 436.384.796 | 485.112.732 |
 
-ELF stripped: 57.644 byte. La sola verifica dei 101 blocchi richiede circa
-20 milioni di cicli TSC (mediana), meno di 10 ms su un i9-13900H.
+Con KVM, stesso host e stessi moduli, 30 avvii su 30 accettano i 101 blocchi.
+Parità con l'oracolo del nodo: 41/41 con BRPF v1 e 30/30 con BRPF v2, sull'host e in QEMU.
+
+| Misura (KVM) | Mediana | p95 |
+| --- | ---: | ---: |
+| Da lancio QEMU a riga COM1 | 94,729 ms | 107,771 ms |
+| Delta TSC del replay | 78.364.059 | 88.181.814 |
+
+L’ELF stripped occupa 65.836 byte, 8.192 in più della versione precedente
+(+14,2%). I due segmenti `PT_LOAD` occupano 59.524 byte (RX) e 2.191.360
+byte (RW) in memoria, per un totale di 2.250.884 byte (2,15 MiB).

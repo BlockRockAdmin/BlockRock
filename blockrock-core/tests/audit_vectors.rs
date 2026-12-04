@@ -1,3 +1,6 @@
+#[path = "support/replay_vectors.rs"]
+mod replay_vectors;
+
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -5,7 +8,7 @@ use std::path::{Path, PathBuf};
 use blake2::{Blake2b512, Digest};
 use blockrock_core::audit::{self, AuditError, ErrorCode, TrustedProfile};
 use blockrock_core::block::Block;
-use blockrock_core::blockchain::{Blockchain, ChainError, GenesisConfig};
+use blockrock_core::blockchain::{Blockchain, GenesisConfig};
 use blockrock_core::transaction::Transaction;
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
@@ -589,13 +592,13 @@ fn checkpoint_cases(corpus: &mut Corpus, mut profile: Value, mut checkpoint: Val
     );
 }
 
-fn replay_cases(corpus: &mut Corpus, sample: &Sample) {
+fn invalid_replays(sample: &Sample) -> [(&'static str, Vec<Transaction>, &'static str); 4] {
     let tx = &sample.transfer.transactions[0];
     let mut wrong_signature = tx.clone();
     wrong_signature.signature = sample.empty_payload.transactions[0].signature;
     let wrong_nonce = Transaction::new("Alice".into(), "Bob".into(), 7, 1, &sample.alice);
     let too_much = Transaction::new("Alice".into(), "Bob".into(), 101, 0, &sample.alice);
-    let cases = [
+    [
         (
             "replay-wrong-signature",
             vec![wrong_signature],
@@ -612,20 +615,16 @@ fn replay_cases(corpus: &mut Corpus, sample: &Sample) {
             vec![too_much],
             "insufficient_funds",
         ),
-    ];
+    ]
+}
 
-    for (name, transactions, expected) in cases {
+fn replay_cases(corpus: &mut Corpus, sample: &Sample) {
+    for (name, transactions, expected) in invalid_replays(sample) {
         let block = seal(&sample.genesis, transactions, AUTHORITY_A, &sample.a);
         let mut ledger = sample.ledger();
         let blocks = [sample.genesis.clone(), block];
         let replay_error = ledger.try_adopt_chain(blocks.to_vec()).unwrap_err();
-        let actual = match replay_error {
-            ChainError::InvalidSignature(_) => "invalid_signature",
-            ChainError::InvalidNonce { .. } => "invalid_nonce",
-            ChainError::DuplicateTransaction(_) => "duplicate_transaction",
-            ChainError::InsufficientFunds { .. } => "insufficient_funds",
-            other => panic!("unexpected replay error: {other:?}"),
-        };
+        let actual = replay_vectors::outcome(&replay_error);
         assert_eq!(actual, expected, "{name}");
         corpus.valid(name, &blocks, "profile.json", Some(expected));
     }

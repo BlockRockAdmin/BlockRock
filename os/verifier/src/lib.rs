@@ -4,6 +4,11 @@ use blake2::{Blake2b512, Digest};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use sha2::Sha256;
 
+mod replay;
+
+pub use replay::ReplayWorkspace;
+use replay::{Genesis, Replay};
+
 const MAX_EXPORT_BYTES: u32 = 16 * 1024 * 1024;
 const MAX_BLOCKS: u32 = 10_000;
 const VERSION: [u8; 2] = 1u16.to_le_bytes();
@@ -45,6 +50,19 @@ outcomes! {
     MissingSeal: "missing_seal",
     Seal: "seal",
     TransactionId: "transaction_id",
+    PayloadTooLarge: "payload_too_large",
+    DuplicateTransaction: "duplicate_transaction",
+    InvalidRegistration: "invalid_registration",
+    AccountAlreadyRegistered: "account_already_registered",
+    UnknownReceiver: "unknown_receiver",
+    UnknownSender: "unknown_sender",
+    InvalidSignature: "invalid_signature",
+    InvalidNonce: "invalid_nonce",
+    InsufficientFunds: "insufficient_funds",
+    NonceOverflow: "nonce_overflow",
+    BalanceOverflow: "balance_overflow",
+    AccountLimit: "account_limit",
+    TransactionLimit: "transaction_limit",
     TipHeight: "tip_height",
     TipHash: "tip_hash",
 }
@@ -102,14 +120,11 @@ impl<'a> Cursor<'a> {
         }
     }
 
-    fn header(&mut self, magic: &[u8; 4]) -> Result<(), Outcome> {
+    fn version(&mut self, magic: &[u8; 4]) -> Result<&'a [u8; 2], Outcome> {
         if self.fixed::<4>()? != magic {
             return Err(Outcome::Magic);
         }
-        if self.fixed::<2>()? != &VERSION {
-            return Err(Outcome::Version);
-        }
-        Ok(())
+        self.fixed()
     }
 
     fn end(self, outcome: Outcome) -> Result<(), Outcome> {
@@ -129,12 +144,17 @@ struct Checkpoint<'a> {
     hash: &'a [u8; 32],
 }
 
-/// Validated view of a BRPF v1 profile supplied independently of the export.
+/// Validated view of a BRPF v1 or v2 profile supplied independently of the export.
 pub struct TrustedProfile<'a> {
-    genesis: &'a [u8; 32],
+    trust: Trust<'a>,
     authorities: Cursor<'a>,
     authority_count: u32,
     tip: Option<Checkpoint<'a>>,
+}
+
+enum Trust<'a> {
+    Hash(&'a [u8; 32]),
+    Replay(Genesis<'a>),
 }
 
 impl<'a> TrustedProfile<'a> {
@@ -143,21 +163,34 @@ impl<'a> TrustedProfile<'a> {
     }
 
     fn parse(mut input: Cursor<'a>) -> Result<Self, Outcome> {
-        input.header(b"BRPF")?;
-        let genesis = input.fixed()?;
+        let (hash, root) = match input.version(b"BRPF")? {
+            &VERSION => (Some(input.fixed()?), None),
+            [2, 0] if input.0.len() + 6 <= MAX_EXPORT_BYTES as usize => (None, Some(input.text()?)),
+            _ => return Err(Outcome::Version),
+        };
         let authority_count = input.u32()?;
         let authorities = input;
         let mut previous_name = None;
         for _ in 0..authority_count {
             let name = input.text()?;
-            let public_key = input.fixed()?;
+            let key = VerifyingKey::from_bytes(input.fixed()?).map_err(|_| Outcome::Authority)?;
             if previous_name.is_some_and(|previous| previous >= name)
-                || VerifyingKey::from_bytes(public_key).is_err()
+                || (root.is_some() && (!replay::valid_name(name) || key.is_weak()))
             {
                 return Err(Outcome::Authority);
             }
             previous_name = Some(name);
         }
+        let trust = match (hash, root) {
+            (Some(hash), _) => Trust::Hash(hash),
+            (_, Some(root)) => Trust::Replay(Genesis::parse(
+                root,
+                authorities,
+                authority_count,
+                &mut input,
+            )?),
+            _ => unreachable!(),
+        };
         let tip = input.optional(|cursor| {
             let height = cursor.u32()?;
             if height >= MAX_BLOCKS {
@@ -171,14 +204,14 @@ impl<'a> TrustedProfile<'a> {
         input.end(Outcome::TrailingBytes)?;
 
         Ok(Self {
-            genesis,
+            trust,
             authorities,
             authority_count,
             tip,
         })
     }
 
-    fn key(&self, authority: &[u8]) -> Result<VerifyingKey, Outcome> {
+    fn authority_key(&self, authority: &[u8]) -> Result<&[u8; 32], Outcome> {
         let mut entries = self.authorities;
         for _ in 0..self.authority_count {
             // The profile already checked UTF-8, ordering and public keys.
@@ -187,7 +220,7 @@ impl<'a> TrustedProfile<'a> {
             match name.cmp(authority) {
                 core::cmp::Ordering::Less => {}
                 core::cmp::Ordering::Equal => {
-                    return VerifyingKey::from_bytes(public_key).map_err(|_| Outcome::Authority);
+                    return Ok(public_key);
                 }
                 core::cmp::Ordering::Greater => break,
             }
@@ -233,24 +266,29 @@ impl<'a> Transaction<'a> {
         }
     }
 
-    fn check_id(&self) -> Result<(), Outcome> {
-        let mut hasher = Sha256::new();
-        hasher.update(TX_DOMAIN);
+    fn signing_bytes(&self, mut write: impl FnMut(&[u8])) {
+        write(TX_DOMAIN);
         for field in [self.sender, self.receiver] {
-            hasher.update((field.len() as u64).to_le_bytes());
-            hasher.update(field);
+            write(&(field.len() as u64).to_le_bytes());
+            write(field);
         }
-        hasher.update(self.amount);
-        hasher.update(self.nonce);
+        write(self.amount);
+        write(self.nonce);
         if let Some(payload) = self.payload {
-            hasher.update([1]);
-            hasher.update((payload.len() as u64).to_le_bytes());
-            hasher.update(payload);
+            write(&[1]);
+            write(&(payload.len() as u64).to_le_bytes());
+            write(payload);
         }
-        if self.id != hex32(&hasher.finalize()) {
+    }
+
+    fn check_id(&self) -> Result<[u8; 32], Outcome> {
+        let mut hasher = Sha256::new();
+        self.signing_bytes(|bytes| hasher.update(bytes));
+        let digest = hasher.finalize();
+        if self.id != hex32(&digest) {
             return Err(Outcome::TransactionId);
         }
-        Ok(())
+        Ok(digest.into())
     }
 }
 
@@ -269,7 +307,8 @@ fn check_block<'a>(
     bytes: &'a [u8],
     position: u32,
     expected_previous: &[u8],
-    profile: &TrustedProfile<'_>,
+    profile: &TrustedProfile<'a>,
+    replay: &mut Option<Replay<'a, '_>>,
 ) -> Result<&'a [u8], Outcome> {
     let mut record = Cursor(bytes);
     let index = record.fixed::<4>()?;
@@ -309,12 +348,24 @@ fn check_block<'a>(
         return Err(Outcome::Hash);
     }
 
+    let mut tx = transactions;
     if position == 0 {
-        if hash_hex != hex32(profile.genesis) {
-            return Err(Outcome::Genesis);
+        match &profile.trust {
+            Trust::Hash(genesis) if hash_hex != hex32(*genesis) => return Err(Outcome::Genesis),
+            Trust::Replay(genesis) => {
+                if timestamp != &[0; 8] || count != 1 || authority != genesis.root || seal.is_some()
+                {
+                    return Err(Outcome::Genesis);
+                }
+                genesis.check_record(&Transaction::read(&mut tx)?)?;
+                replay.as_mut().expect("BRPF v2 replay").seed()?;
+                return Ok(hash);
+            }
+            Trust::Hash(_) => {}
         }
     } else {
-        let key = profile.key(authority)?;
+        let key = VerifyingKey::from_bytes(profile.authority_key(authority)?)
+            .map_err(|_| Outcome::Authority)?;
         let seal = seal.ok_or(Outcome::MissingSeal)?;
         let mut message = [0; BLOCK_DOMAIN.len() + 64];
         message[..BLOCK_DOMAIN.len()].copy_from_slice(BLOCK_DOMAIN);
@@ -323,15 +374,22 @@ fn check_block<'a>(
             .map_err(|_| Outcome::Seal)?;
     }
 
-    let mut tx = transactions;
     for _ in 0..count {
-        Transaction::read(&mut tx)?.check_id()?;
+        let transaction = Transaction::read(&mut tx)?;
+        let digest = transaction.check_id()?;
+        if let Some(replay) = replay {
+            replay.apply(profile, &transaction, &digest, position)?;
+        }
     }
     Ok(hash)
 }
 
-/// Audits one BRAU v1 export against a validated profile.
-pub fn verify(bytes: &[u8], profile: &TrustedProfile<'_>) -> AuditResult {
+/// Audits one BRAU v1 export against a validated v1 or v2 profile.
+pub fn verify(
+    bytes: &[u8],
+    profile: &TrustedProfile<'_>,
+    workspace: &mut ReplayWorkspace,
+) -> AuditResult {
     let mut blocks = 0;
     let mut block_index = None;
     let outcome = (|| {
@@ -342,7 +400,9 @@ pub fn verify(bytes: &[u8], profile: &TrustedProfile<'_>) -> AuditResult {
             return Err(Outcome::EmptyInput);
         }
         let mut input = Cursor(bytes);
-        input.header(b"BRAU")?;
+        if input.version(b"BRAU")? != &VERSION {
+            return Err(Outcome::Version);
+        }
         let count = input.u32()?;
         match count {
             0 => return Err(Outcome::EmptyChain),
@@ -350,10 +410,20 @@ pub fn verify(bytes: &[u8], profile: &TrustedProfile<'_>) -> AuditResult {
             _ => return Err(Outcome::BlockLimit),
         }
 
+        let mut replay = match &profile.trust {
+            Trust::Hash(_) => None,
+            Trust::Replay(genesis) => Some(Replay::new(bytes, genesis, workspace)),
+        };
         let mut previous_hash: &[u8] = b"0";
         for position in 0..count {
             block_index = Some(position);
-            previous_hash = check_block(input.sized()?, position, previous_hash, profile)?;
+            previous_hash = check_block(
+                input.sized()?,
+                position,
+                previous_hash,
+                profile,
+                &mut replay,
+            )?;
             blocks += 1;
         }
         block_index = None;

@@ -5,7 +5,7 @@ use core::arch::asm;
 use core::panic::PanicInfo;
 use core::{ptr, slice};
 
-use blockrock_verifier::{verify, Outcome, TrustedProfile};
+use blockrock_verifier::{verify, Outcome, ReplayWorkspace, TrustedProfile};
 
 const MULTIBOOT_MAGIC: u32 = 0x2bad_b002;
 const KERNEL_START: u32 = 0x0010_0000;
@@ -191,7 +191,12 @@ extern "C" fn rust_main(magic: u32, info: u32) -> ! {
         finish("profile", None, 0, 0, false);
     };
     let start = tsc();
-    let result = verify(bytes, &profile);
+    static mut WORKSPACE: ReplayWorkspace = ReplayWorkspace::new();
+    // This single-core boot path calls rust_main once. No other code accesses
+    // the workspace, and the loader ranges exclude all kernel memory.
+    let result = verify(bytes, &profile, unsafe {
+        &mut *ptr::addr_of_mut!(WORKSPACE)
+    });
     let elapsed = tsc().wrapping_sub(start);
     finish(
         result.outcome.as_str(),
