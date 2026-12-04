@@ -1,9 +1,10 @@
-# Formato BlockRock per il revisore (BRAU v1)
+# Formato BlockRock per il revisore (BRAU v1, BRPF v1 e v2)
 
 Un export BRAU contiene i blocchi in ordine dalla genesi alla punta. Il revisore
-riceve separatamente un profilo fidato con la genesi attesa e le chiavi PoA
-autorizzate. Il formato di esportazione conserva i campi del nodo necessari
-all’audit.
+riceve separatamente un profilo fidato. BRPF v1 contiene l’hash atteso
+della genesi e le chiavi PoA. BRPF v2 contiene la configurazione della
+genesi e abilita il replay del registro. Entrambi usano lo stesso export
+BRAU v1.
 
 ## Codifica binaria
 
@@ -64,7 +65,7 @@ richiesto il consumo esatto del contenitore.
 | 6 | Payload | Opzione di stringa |
 | 7 | Firma del mittente | Opzione di firma |
 
-## Profilo fidato
+## Profilo fidato v1
 
 Il profilo si ottiene da una fonte fidata e si consegna al revisore
 indipendentemente dall’export. Il revisore usa il profilo anche quando il
@@ -127,9 +128,10 @@ transazione. Per la genesi, `hash_precedente` è il singolo byte `0x30`.
 Per un blocco dopo la genesi si verifica Ed25519 sul messaggio
 `b"blockrock.block.v1" || hash_hex_ascii` con la chiave del profilo associata
 all’autorità. L’oracolo usa `Block::verify_seal`, che applica `Verifier::verify`
-di `ed25519-dalek` 2.1.1. La genesi è esente dal controllo di autorità e
-sigillo. L’hash atteso da profilo vincola comunque i campi della genesi che
-entrano nel suo hash, con il controllo degli ID per le eventuali transazioni.
+di `ed25519-dalek` 2.1.1. Con BRPF v1 la genesi è esente dal controllo di autorità e sigillo. L’hash
+atteso vincola i campi della genesi che entrano nel suo hash, con il controllo
+degli ID per le eventuali transazioni. BRPF v2 verifica la forma canonica del
+blocco 0, inclusi autorità radice e sigillo assente.
 
 ## Genesi configurata e registrazioni
 
@@ -159,13 +161,11 @@ Per una registrazione, il mittente è il nome nuovo, il destinatario è
 i byte canonici della transazione con la chiave corrispondente. Il blocco
 PoA approva il legame, con saldo iniziale zero e nonce di spesa iniziale zero.
 
-Entrambi i record usano il layout BRAU v1. Il revisore verifica come sempre
-gli ID, i link, la genesi da profilo e i sigilli. Il nodo è responsabile
-della ricostruzione del digest dalla configurazione fidata, della prova
-di possesso e del replay dei conti. Un export legacy resta verificabile
-con il proprio profilo.
+Entrambi i record usano il layout BRAU v1. Il revisore ricostruisce il
+digest della genesi e applica le regole del registro quando riceve un profilo
+BRPF v2. Un export legacy resta verificabile con il proprio profilo BRPF v1.
 
-## Esito e priorità degli errori
+## Esito e priorità degli errori con BRPF v1
 
 Il revisore controlla prima dimensione dell’input e intestazione. Poi, per
 ciascun blocco, legge interamente il record e i suoi record transazione
@@ -284,3 +284,122 @@ Il guest valida BRPF prima di avviare l’audit. Un profilo invalido produce
 `profile`. Una consegna Multiboot invalida produce `boot`. Entrambi gli
 esiti riguardano l’avvio e hanno indice assente. La tabella degli esiti BRAU
 si applica dopo il caricamento del profilo.
+
+## Appendice · Profilo binario BRPF v2
+
+Per il replay il modulo Multiboot del profilo contiene i campi seguenti.
+Il limite dell’intero profilo v2 è 16 MiB.
+
+| Ordine | Campo | Codifica |
+| --- | --- | --- |
+| 1 | Magic | 4 byte ASCII `BRPF` |
+| 2 | Versione | `u16`, valore 2 |
+| 3 | Autorità radice | Stringa del nome |
+| 4 | Numero di autorità | `u32`, almeno una |
+| 5 | Autorità | Per ciascuna, stringa del nome e chiave Ed25519 raw da 32 byte |
+| 6 | Numero di conti iniziali | `u32`, anche zero |
+| 7 | Conti iniziali | Per ciascuno, stringa del nome, chiave Ed25519 raw da 32 byte e importo `u64` |
+| 8 | Checkpoint | Tag `u8`, con `0x00` per assente oppure `0x01` seguito da altezza `u32` e hash raw da 32 byte |
+
+Le due liste sono ordinate separatamente in ordine strettamente crescente
+sui byte UTF-8 dei nomi. Ogni nome consiste in 1–128 byte UTF-8, senza
+caratteri di controllo né spazi bianchi iniziali o finali secondo
+`char::is_control` e `str::trim` di Rust. Sono riservati i nomi `System`,
+`Registry` e `Genesis`. I nomi delle due liste devono essere disgiunti e
+l’autorità radice deve comparire tra le autorità. Ogni chiave deve essere
+accettata da `VerifyingKey::from_bytes` e superare il controllo `is_weak`
+di Dalek 2.1.1. Il checkpoint ha la stessa semantica di BRPF v1, con
+altezza da 0 a 9.999. Tag sconosciuti, troncamenti e byte residui rendono
+invalido il profilo e causano l’esito globale `profile`.
+
+Il convertitore host prende un oggetto JSON con `authority` (nome radice),
+`authorities` (array di oggetti con `name` e `public_key`), `accounts`
+(array di oggetti con `name`, `public_key` e `amount` intero `u64`) e
+`tip` facoltativo o `null` (oggetto con `height` e `hash`). Le chiavi
+e l’hash sono codificati con 64 caratteri hex minuscoli. L’ordine degli
+array JSON è libero. Il convertitore rifiuta nomi duplicati, campi sconosciuti
+e membri JSON ripetuti. Il file di esempio usa le chiavi delle fixture.
+
+```sh
+cargo run --offline --locked -p blockrock-core-lib --example profile_brpf_v2 -- \
+  blockrock-core/tests/fixtures/audit/profile-v2.json profile.brpf
+```
+
+### Verifica della genesi e replay
+
+Il revisore calcola `GenesisConfig::digest` a partire dai dati fidati
+secondo la preimmagine descritta in [Genesi configurata e registrazioni](#genesi-configurata-e-registrazioni).
+Richiede che il timestamp sia 0, che l’autorità sia la radice dichiarata, che
+il sigillo sia assente e che l’unica transazione sia il record canonico,
+con payload uguale al digest e ID ricalcolato. Il record è solo metadato e
+il replay delle transazioni parte dal blocco 1. In seguito il destinatario
+riservato `Genesis` non è un conto e provoca `unknown_receiver`.
+
+- I conti iniziali partono con il saldo fissato dalla configurazione e nonce
+  zero. Una registrazione richiede un nome valido, assente dal set PoA,
+  importo e nonce zero, payload `register:v1:` seguito da 64 caratteri hex
+  minuscoli e prova di possesso con `VerifyingKey::verify_strict`. Un
+  conto registrato nel blocco diventa disponibile come mittente e destinatario
+  dal blocco successivo.
+- Una spesa richiede un destinatario registrato, un mittente registrato
+  e la sua firma, verificata con `Verifier::verify` di Dalek 2.1.1 sul
+  messaggio canonico. Il nonce deve coincidere con il prossimo atteso e il
+  saldo deve coprire l’importo. Il replay addebita il mittente, incrementa
+  il nonce e accredita il destinatario con aritmetica controllata. Per un
+  trasferimento a sé stessi si accredita il saldo già addebitato.
+- Una transazione da `System` a un destinatario registrato accredita
+  l’importo. L’eventuale firma e il nonce sono inclusi nei controlli
+  d’integrità applicabili, senza effettuare un controllo della firma del
+  mittente, un confronto del nonce o un addebito.
+- Il limite del payload è 4.096 byte UTF-8. Gli ID delle transazioni nei
+  blocchi da 1 in poi devono essere unici lungo tutta la catena, anche entro
+  lo stesso blocco.
+
+### Priorità ed esiti con BRPF v2
+
+I controlli globali, il framing del singolo blocco e la sequenza indice,
+link e hash seguono l’ordine v1. Al blocco 0 si controlla l’intera genesi
+canonica (esito `genesis`), poi la capacità per l’allocazione iniziale.
+Negli altri blocchi si controllano prima autorità, presenza del sigillo e
+validità del sigillo, poi si procede transazione per transazione. Per ciascuna
+si controllano ID, limite del payload e unicità, in quest’ordine.
+
+Per le registrazioni seguono nome/importo/nonce, nome già attivo, formato
+della chiave, firma, nome già registrato nello stesso blocco e capacità.
+Per le altre transazioni seguono destinatario, mittente, firma, nonce,
+fondi, overflow del nonce e overflow del saldo. Per `System` si applicano
+in questa fase soltanto i controlli del destinatario e del saldo
+accreditato. Dopo l’ultimo blocco si controllano byte residui, altezza
+attesa e hash della punta.
+
+| Esito aggiunto | Condizione |
+| --- | --- |
+| `payload_too_large` | Payload oltre 4.096 byte |
+| `duplicate_transaction` | ID già incontrato nel replay |
+| `invalid_registration` | Nome, importo, nonce o codifica della chiave di registrazione non validi |
+| `account_already_registered` | Nome già attivo o già registrato nello stesso blocco |
+| `unknown_receiver` | Destinatario assente o ancora inattivo |
+| `unknown_sender` | Mittente assente o ancora inattivo |
+| `invalid_signature` | Firma di spesa o registrazione assente o respinta |
+| `invalid_nonce` | Nonce di spesa diverso da quello atteso |
+| `insufficient_funds` | Saldo del mittente inferiore all’importo |
+| `nonce_overflow` | Il nuovo nonce non rientra in `u64` |
+| `balance_overflow` | Il saldo accreditato non rientra in `u64` |
+| `account_limit` | Più di 8.192 conti fra allocazione iniziale e registrazioni |
+| `transaction_limit` | Tabella degli ID esaurita, irraggiungibile entro il limite BRAU attuale |
+
+Ogni esito della tabella riporta l’ordinale del primo blocco errato.
+Un eccesso nell’allocazione iniziale riporta 0. Le tabelle fisse del
+revisore occupano 2 MiB in `.bss`. Quella dei conti usa 16.384 slot per
+un massimo di 8.192 conti. Quella degli ID usa 262.144 slot da 4 byte e
+copre tutti gli ID anche a 16 MiB, poiché ciascun record transazione
+con ID valido richiede almeno 94 byte. I nomi dei conti e gli ID si
+confrontano direttamente nei moduli di input tramite offset. Il limite
+dei conti riguarda il revisore. L’oracolo del nodo può accettare un export
+che supera tale capacità.
+
+`make -C os/verifier test` genera il corpus v2 usando il replay del nodo
+per ottenere il primo `ChainError` di ogni catena. Host e QEMU confrontano
+esito, indice e numero di blocchi completati con il manifest risultante.
+Per i casi al limite di capacità il generatore verifica prima che il nodo
+accetti la catena, poi applica al manifest l’esito previsto dal limite locale.
