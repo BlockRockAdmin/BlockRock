@@ -88,7 +88,7 @@ async function choose(event: Event) {
   <section class="card" aria-labelledby="gateway-title">
     <p class="eyebrow">Il tuo quadro</p>
     <h1 id="gateway-title">Impegni, spese e necessità</h1>
-    <p>Un gateway personale, come gateway, organizza i tuoi documenti su NAS o PC. Qui puoi leggere le sole fonti assegnate al tuo account e scegliere quali categorie consentire.</p>
+    <p>Un gateway personale organizza i tuoi documenti su NAS o PC. Qui puoi leggere le sole fonti assegnate al tuo account e scegliere quali categorie consentire.</p>
     <div v-if="sources.length" class="gateway-sources">
       <article v-for="source in sources" :key="source.id" class="gateway-source">
         <div class="card-heading"><h2>{{ source.label }}</h2><span class="hint">{{ source.grantedCategories.length ? 'Accesso consentito' : 'Da collegare' }}</span></div>

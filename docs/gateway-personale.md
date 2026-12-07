@@ -5,7 +5,7 @@ persona. Nexus può ora leggere una fonte configurata dall'amministratore del
 servizio e assegnata a un solo account. La persona sceglie le categorie da
 consentire e può revocarle da «Il mio quadro».
 
-Il primo adattatore riguarda **impegni e scadenze documentate di gateway**.
+Il primo adattatore riguarda **impegni e scadenze documentate di un archivio personale**.
 Legge un archivio preciso tramite file locale o SSH: non cerca altri documenti,
 non modifica l'archivio e non richiede l'esposizione di un'API del NAS. Senza
 configurazione privata e autorizzazione dell'account, non legge alcuna fonte.
@@ -75,6 +75,11 @@ Esempio **inventato**, da adattare solo nella configurazione privata:
   }]
 }
 ```
+
+Per aggiornare un’installazione già configurata, usa `impegni-v1` come valore
+di `adapter` per l’archivio impegni prima di riavviare il servizio. Il valore
+`blockrock-v1` resta quello dei quadri nel formato generico. Conserva host,
+percorsi, etichette personali e ID esclusivamente nella configurazione privata.
 
 `ownerId` è l'ID interno dell'account nel database Nexus, non il nome utente.
 La corrispondenza va verificata dall'amministratore prima di assegnare la fonte.

@@ -89,7 +89,7 @@ la versione aggiornata dell'applicazione.
 
 In «Il mio quadro» trovi le fonti assegnate al tuo account dall’amministratore.
 Scegli le categorie e premi «Collega fonte». Puoi aggiornare la lettura, cambiare
-il consenso o revocarlo. L’adattatore gateway legge l’archivio impegni tramite
+il consenso o revocarlo. L’adattatore per gli impegni legge l’archivio personale tramite
 file o SSH; mostra rata contrattuale e prima data indicate, senza dedurre il
 saldo residuo o la prossima scadenza. Non modifica gli originali.
 
