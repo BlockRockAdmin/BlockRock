@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import IkigaiPrism from "./IkigaiPrism.vue";
+import GatewayEntries from "./GatewayEntries.vue";
 import { parseGateway } from "../domain/gateway";
 import type { GatewayClient, GatewayKind, GatewaySnapshot, GatewaySourceInfo } from "../domain/gateway";
 import type { Journey } from "../domain/journey";
@@ -18,12 +19,8 @@ const selections = ref<Record<string, GatewayKind[]>>({});
 const error = ref("");
 const notice = ref("");
 const busy = ref(false);
-const kind = { impegno: "Impegno", spesa: "Spesa", necessita: "Necessità" };
 const categories = { impegno: "Impegni e scadenze documentate", spesa: "Spese", necessita: "Necessità" };
-const status = { previsto: "Previsto", in_corso: "In corso", concluso: "Concluso" };
-const money = new Intl.NumberFormat("it-IT", { style: "currency", currency: "EUR" });
 const date = (value: string) => new Intl.DateTimeFormat("it-IT", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
-const calendarDate = (value: string) => new Intl.DateTimeFormat("it-IT", { dateStyle: "medium", timeZone: "UTC" }).format(new Date(value));
 function failure(reason: unknown) { error.value = reason instanceof Error ? reason.message : "Fonte non raggiungibile. Riprova più tardi."; }
 async function read(source: GatewaySourceInfo) {
   busy.value = true;
@@ -113,14 +110,7 @@ async function choose(event: Event) {
     <template v-if="snapshot">
       <div class="gateway-result"><p role="status">Fonte dichiarata: <strong>{{ snapshot.source }}</strong> · {{ snapshot.updatedAtLabel }}: {{ date(snapshot.updatedAt) }}. Verifica che i dati siano ancora attuali.</p>
       <button @click="snapshot = null; snapshotSource = ''">Chiudi il quadro</button>
-      <p v-if="!snapshot.items.length">Nessuna voce nelle categorie consentite.</p>
-      <article v-for="(item, index) in snapshot.items" :key="index" class="gateway-entry">
-        <h2>{{ item.title }}</h2>
-        <p>{{ kind[item.kind] }} · {{ status[item.status] }}<template v-if="item.amountCents !== null"> · {{ item.amountLabel }}: {{ money.format(item.amountCents / 100) }}</template></p>
-        <p v-if="item.documentedDate">{{ item.dateLabel }}: {{ calendarDate(item.documentedDate) }}</p>
-        <p v-if="item.reference">Documento di riferimento: {{ item.reference }}</p>
-        <p v-if="item.note">{{ item.note }}</p>
-      </article></div>
+      <GatewayEntries :items="snapshot.items" /></div>
     </template>
   </section>
 </template>

@@ -93,6 +93,12 @@ il consenso o revocarlo. L’adattatore gateway legge l’archivio impegni trami
 file o SSH; mostra rata contrattuale e prima data indicate, senza dedurre il
 saldo residuo o la prossima scadenza. Non modifica gli originali.
 
+Il quadro offre ricerca per testo o documento, filtri combinabili per categoria,
+stato e presenza della data, intervallo inclusivo e ordinamento cronologico.
+Le date assenti sono evidenziate; quelle presenti mantengono la loro etichetta
+originale. Ricerca e filtri restano nella pagina e si azzerano chiudendo o
+rileggendo il quadro, senza allegarli al percorso personale.
+
 La configurazione `server/data/gateway.json` è privata ed esclusa da Git. Nessuna
 fonte è abilitata per impostazione predefinita. Il quadro letto attraversa il
 servizio Nexus ma non viene archiviato, né allegato al prisma o al suo backup.

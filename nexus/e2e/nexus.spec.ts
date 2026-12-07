@@ -490,3 +490,65 @@ test("gateway: categorie, lettura, revoca e indisponibilità senza inviare i dat
   await expect(page.getByRole("button", {name: "Collega fonte", exact: true})).toBeVisible();
   expect(reads).toBe(previous);
 });
+
+test("quadro: ricerca, filtri combinati, intervallo documentato e mobile restano nella pagina", async ({ page }) => {
+  await register(page);
+  await page.getByRole("button", { name: "Il mio quadro", exact: true }).click();
+  const sent: string[] = [];
+  page.on("request", (request) => {
+    if (/officina|accordo-officina-esempio/.test(`${request.url()} ${request.postData() || ""}`)) sent.push(request.url());
+  });
+  const item = { title: "Anticipo officina", kind: "impegno", status: "previsto", note: "Rimborso da confermare", amountCents: 4250, documentedDate: "2026-12-10", dateLabel: "Data dell’accordo", reference: "accordo-officina-esempio.pdf" };
+  const document = { format: "blockrock-gateway-v1", source: "Quadro sintetico", updatedAt: "2026-12-07T10:00:00Z", items: [
+    item,
+    { ...item, title: "Necessità casa", kind: "necessita", status: "in_corso", documentedDate: null, amountCents: null, reference: "" },
+    { ...item, title: "Bolletta chiusa", kind: "spesa", status: "concluso", documentedDate: "2026-12-01", dateLabel: "Data del documento", reference: "bolletta-esempio.pdf" },
+    { ...item, title: "Rata laboratorio", status: "in_corso", dateLabel: "Prima rata indicata", reference: "piano-esempio.pdf" },
+  ] };
+  const upload = () => page.getByLabel("Scegli un file del quadro").setInputFiles({ name: "quadro-sintetico.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(document)) });
+  await upload();
+  const entries = page.locator(".gateway-entry");
+  const count = page.locator(".gateway-count");
+  await expect(count).toHaveText("4 di 4 voci mostrate.");
+  await expect(page.locator(".gateway-summary > div").filter({ hasText: "Con data documentata" }).locator("dd")).toHaveText("3");
+  await page.getByLabel("Cerca nel quadro").fill("OFFICÌNA accordo-officina-esempio.pdf");
+  await expect(entries).toHaveCount(1);
+  await expect(entries).toContainText("Anticipo officina");
+  await page.getByLabel("Categoria", { exact: true }).selectOption("spesa");
+  await expect(page.getByText("Nessuna voce corrisponde ai filtri.", { exact: false })).toBeVisible();
+  await page.getByRole("button", { name: "Azzera filtri", exact: true }).click();
+  await page.getByLabel("Categoria", { exact: true }).selectOption("impegno");
+  await page.getByLabel("Stato dichiarato").selectOption("in_corso");
+  await expect(entries).toHaveCount(1);
+  await expect(entries).toContainText("Prima rata indicata");
+  await page.getByRole("button", { name: "Azzera filtri", exact: true }).click();
+  await page.getByLabel("Presenza della data").selectOption("missing");
+  await expect(entries).toHaveCount(1);
+  await expect(entries).toContainText("Data non documentata");
+  await page.getByRole("button", { name: "Azzera filtri", exact: true }).click();
+  await page.getByLabel("Ordina le voci").selectOption("date-asc");
+  await expect(entries.first()).toContainText("Bolletta chiusa");
+  await expect(entries.last()).toContainText("Necessità casa");
+  await page.getByLabel("Ordina le voci").selectOption("date-desc");
+  await expect(entries.first()).toContainText("Anticipo officina");
+  await expect(entries.last()).toContainText("Necessità casa");
+  await page.getByLabel("Data documentata: dal").fill("2026-12-10");
+  await page.getByLabel("Data documentata: al").fill("2026-12-10");
+  await expect(count).toHaveText("2 di 4 voci mostrate.");
+  await page.getByLabel("Data documentata: al").fill("2026-12-01");
+  await expect(page.getByRole("alert")).toContainText("La data iniziale");
+  await expect(entries).toHaveCount(0);
+  await page.getByRole("button", { name: "Azzera filtri", exact: true }).click();
+  await page.setViewportSize({ width: 360, height: 800 });
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.locator(".gateway-browser").screenshot({ path: "/tmp/nexus-gateway-filters-test.png" });
+  await page.getByLabel("Cerca nel quadro").fill("officina");
+  await page.getByLabel("Una nota per questa lettura").fill("Riflessione sintetica del quadro");
+  await page.getByRole("button", { name: "Salva lettura", exact: true }).click();
+  await expect(page.locator(".sync-bar")).toContainText("Sincronizzato");
+  expect(sent).toEqual([]);
+  await page.getByRole("button", { name: "Chiudi il quadro", exact: true }).click();
+  await upload();
+  await expect(page.getByLabel("Cerca nel quadro")).toHaveValue("");
+  await expect(count).toHaveText("4 di 4 voci mostrate.");
+});

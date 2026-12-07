@@ -75,7 +75,7 @@ flowchart LR
 | Elemento | Ruolo |
 | --- | --- |
 | **Gateway personale** | Organizza documenti, accordi e impegni su un NAS o PC scelto dalla persona. Primo collegamento a gateway in sola lettura, per impegni e date documentate, assegnato al singolo account con consenso per categoria. |
-| **Nexus** | Offre uno spazio personale per passi, obiettivi e interessi, un prisma con storico e la lettura temporanea di fonti private o file scelti dalla persona. |
+| **Nexus** | Offre passi, obiettivi, interessi e prisma con storico. Il quadro delle fonti private o dei file scelti dalla persona si consulta con ricerca, filtri e ordinamento delle date documentate. |
 | **Blockchain** | Il nodo Rust registra transazioni firmate in blocchi, con consenso Proof of Authority. Il collegamento con il percorso personale è futuro. |
 | **Riserva** | È un obiettivo da costruire con risorse effettivamente disponibili. Regole di accumulo e gestione degli asset sono da definire. |
 

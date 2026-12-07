@@ -25,6 +25,20 @@ Non vengono ricavati saldo residuo, pagamenti effettuati o prossima scadenza.
 Un dato mancante o non valido impedisce la lettura; un errore rimuove il quadro
 precedente dalla vista, senza presentarlo come aggiornato.
 
+«Esplora il quadro» permette di cercare parole in titolo, nota e nome del
+documento, senza distinzione di maiuscole e accenti. Puoi combinare categoria,
+stato dichiarato e presenza della data; un intervallo limita le voci alle date
+documentate comprese fra gli estremi, inclusi. Le voci senza data non rientrano
+in un intervallo e sono segnalate come da verificare nella fonte.
+
+L'ordine iniziale è quello della fonte. Puoi ordinare le date in senso crescente
+o decrescente: le date assenti restano in fondo e quelle uguali mantengono
+l'ordine originale. Il riepilogo conta le voci del quadro autorizzato; il conteggio
+dei risultati distingue quelle visibili dopo i filtri. Non somma importi e non
+interpreta una data storica come un debito scaduto. «Azzera filtri» ripristina la
+vista completa. Ricerca e filtri operano nella pagina, senza richieste aggiuntive
+alla fonte o salvataggi; si azzerano chiudendo o rileggendo il quadro.
+
 I dati letti passano dal servizio Nexus e rimangono temporanei nella pagina.
 Non vengono salvati nel percorso, nel localStorage o nei backup Nexus e non
 vengono inviati a sviluppatori, sponsor, IA remote o blockchain. L'amministratore

@@ -11,7 +11,7 @@ Stato aggiornato il 7 dicembre 2026. La visione di riferimento è in
 | Revisore bare-metal | Prototipo verificato | Programma senza sistema operativo che verifica export BRAU v1, con replay del registro dei conti quando il profilo fidato è BRPF v2. La CI verifica in QEMU sia il corpus v1 sia gli esiti v2 ricavati dal nodo. [Specifica](formato-revisore-v1.md), [revisore](../os/verifier/README.md). |
 | Nexus: percorso personale | MVP completato | Passi modificabili e annullabili, interessi, obiettivi personali e di stabilità separati, pausa e ripresa. |
 | Nexus: account e dati | MVP completato | Accesso, recupero, cambio password, cancellazione, isolamento fra account, sincronizzazione con controllo delle revisioni, bozze locali ed esportazione/ripristino. |
-| Gateway personale | Primo collegamento in sola lettura | Fonte privata assegnata all’account, consenso per categoria e revoca; adattatore gateway per impegni e date documentate, tramite file o SSH. Quadro temporaneo, separato dal percorso. Restano da sviluppare altre fonti e analisi delle relazioni. |
+| Gateway personale | Collegamento e consultazione in sola lettura | Fonte privata assegnata all’account, consenso per categoria e revoca; adattatore gateway per impegni e date documentate. Ricerca, filtri combinabili e ordinamento delle date, con evidenza di quelle mancanti. Quadro temporaneo, separato dal percorso. Restano da sviluppare altre fonti e analisi delle relazioni. |
 | Prisma ispirato all'Ikigai | Storico disponibile | Salvataggio esplicito, note facoltative, consultazione ed eliminazione con annullamento; esportazione e sincronizzazione dell'account. Collegamento ai dati e analisi delle relazioni ancora da definire. |
 | Nexus sul PC | Attivato | Servizio utente su loopback, avvio al login, pagina e API controllate nel browser. |
 | Accesso privato da altri dispositivi | Preparato; attivazione rimandata | Sincronizzazione verificata con due sessioni browser. L'utente ha scelto di usare per ora il solo PC. Per telefono/altri PC serve l'indirizzo HTTPS del servizio nella rete privata. |
@@ -41,12 +41,14 @@ L'avvio del revisore deriva da [llm.asm](https://github.com/alesha-pro/llm.asm)
 
 ## Verifica Nexus del 7 dicembre 2026
 
-- 26 test sui dati: validazione, migrazione, esportazione, unione, limiti, storico e metadati del gateway.
+- 30 test sui dati: validazione, migrazione, esportazione, unione, limiti, storico,
+  metadati del gateway, ricerca, filtri combinati, intervalli e ordinamento stabile.
 - 27 test del servizio: account, storico, sessioni, CSRF, ripristino, concorrenza,
   recupero, Unicode e gateway. Verificati isolamento delle fonti, consenso, revoca
   durante una lettura, errore senza dati obsoleti, limiti e comando SSH.
-- 13 scenari browser: percorso personale, due dispositivi, conflitti, bozze offline,
-  ripristino, account, mobile, storage pieno, due schede, storico del prisma e flusso completo del gateway con dati sintetici.
+- 14 scenari browser: percorso personale, due dispositivi, conflitti, bozze offline,
+  ripristino, account, mobile, storage pieno, due schede, storico del prisma,
+  consenso/revoca del gateway e ricerca/filtri/date con dati sintetici.
 - Compilazione TypeScript/Vite e lint dei file modificati riusciti. La CI usa Node 22.
 
 La verifica automatica è inserita anche nel job CI Nexus. Codice Rust e servizi
