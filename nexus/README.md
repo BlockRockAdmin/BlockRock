@@ -20,7 +20,7 @@ Vite stampa l'indirizzo locale da aprire nel browser.
 - Ogni gesto viene registrato come `+1`; non è un voto e non attiva operazioni
   finanziarie.
 - I dati restano nel `localStorage` del browser corrente. Non vengono inviati a
-  gateway, a Giano o alla blockchain e non si sincronizzano tra dispositivi.
+  un gateway personale, a Giano o alla blockchain e non si sincronizzano tra dispositivi.
 - La persona può rimuovere singoli gesti dal registro.
 
 Questo prototipo non assegna diagnosi e non contiene ancora una scaletta di
