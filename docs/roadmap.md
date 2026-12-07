@@ -43,9 +43,10 @@ L'avvio del revisore deriva da [llm.asm](https://github.com/alesha-pro/llm.asm)
 
 - 30 test sui dati: validazione, migrazione, esportazione, unione, limiti, storico,
   metadati del gateway, ricerca, filtri combinati, intervalli e ordinamento stabile.
-- 27 test del servizio: account, storico, sessioni, CSRF, ripristino, concorrenza,
+- 29 test del servizio: account, storico, sessioni, CSRF, ripristino, concorrenza,
   recupero, Unicode e gateway. Verificati isolamento delle fonti, consenso, revoca
-  durante una lettura, errore senza dati obsoleti, limiti e comando SSH.
+  durante una lettura, errore senza dati obsoleti, limiti, comando SSH,
+  configurazione SSH privata dedicata e diagnostica senza dati sensibili.
 - 14 scenari browser: percorso personale, due dispositivi, conflitti, bozze offline,
   ripristino, account, mobile, storage pieno, due schede, storico del prisma,
   consenso/revoca del gateway e ricerca/filtri/date con dati sintetici.

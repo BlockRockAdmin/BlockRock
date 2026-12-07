@@ -20,6 +20,7 @@ venv/
 /.env
 # Collegamenti personali del gateway (host, percorsi e account)
 gateway.json
+gateway-ssh.conf
 
 # Stato del nodo: la chiave dell'autorità è una chiave privata, la catena è
 # stato locale. Nessuno dei due va versionato.

@@ -89,6 +89,41 @@ dell'utente del servizio. La lettura non accetta password interattive e non
 aggiunge automaticamente chiavi host. Configurare una fonte non autorizza da
 solo la lettura: occorre il consenso nell'account.
 
+### Configurazione SSH dedicata al servizio
+
+Se SSH funziona dal terminale ma fallisce nel servizio, verifica il collegamento
+con lo stesso isolamento di systemd (`PrivateTmp`, `NoNewPrivileges`). Alcuni
+file di sistema inclusi dalla configurazione SSH personale possono apparire con
+un proprietario diverso nel namespace del servizio ed essere rifiutati da SSH.
+
+Il campo facoltativo `sshConfig` della fonte indica un file SSH dedicato, con
+percorso assoluto, proprietà dell'utente del servizio e permessi `0600`. Nexus lo
+passa a `ssh -F`; host, percorso del file e contenuto restano privati e non
+vengono restituiti dall'API. Conservalo fuori dal repository. Senza questo campo
+resta in uso la normale configurazione SSH dell'utente.
+
+Esempio **inventato**: nella fonte aggiungi
+`"sshConfig": "/configurazione/privata/gateway-ssh.conf"` e prepara il file con
+le sole impostazioni necessarie al collegamento, adattando tutti i valori:
+
+```sshconfig
+Host nas-personale
+  HostName nas.rete-privata.example
+  User utente-nas
+  IdentityFile /chiavi/private/nexus_ed25519
+  UserKnownHostsFile /chiavi/private/known_hosts
+  IdentitiesOnly yes
+  BatchMode yes
+  StrictHostKeyChecking yes
+  ClearAllForwardings yes
+```
+
+La chiave host deve essere già verificata. Evita inclusioni di file non
+necessari; mantieni le protezioni del servizio. Dopo la modifica riavvia Nexus
+e verifica lettura e validazione nello stesso ambiente isolato. Gli errori di
+SSH o timeout vengono distinti dagli errori di formato senza mostrare percorsi,
+host o diagnostica remota. Il backup SQLite non include neppure questo file.
+
 L'adattatore `impegni-v1` legge `versione: 1` e l'elenco `impegni`, con
 campi `nome`, `stato`, `rata`, `prima_rata` e `fonte`. Accetta `attivo`, `previsto`,
 `concluso`, `estinto`, `chiuso`; la rata deve avere al massimo due decimali e la

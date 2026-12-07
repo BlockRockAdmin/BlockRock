@@ -175,6 +175,44 @@ class GatewayTest(unittest.TestCase):
         self.assertTrue(updated.endswith("Z"))
         with self.assertRaises(ValueError): GatewaySource.model_validate({**self.source, "transport": "ssh", "sshHost": "-bad"})
 
+    def test_dedicated_ssh_config_is_private_literal_and_not_exposed(self):
+        ssh_config = self.root / "ssh config'$(not-a-command)"
+        ssh_config.write_text("Host nas-test\n  HostName localhost\n")
+        ssh_config.chmod(0o600)
+        source = GatewaySource.model_validate({**self.source, "transport": "ssh", "sshHost": "nas-test", "sshConfig": str(ssh_config)})
+        response = subprocess.CompletedProcess([], 0, stdout=json.dumps({"data": base64.b64encode(json.dumps(PLAN).encode()).decode(), "mtime": 1_800_000_000}).encode(), stderr=b"")
+        self.write_config([source.model_dump()])
+        self.owner(); self.allow()
+        app = create_app(self.settings)
+        client = TestClient(app, headers=dict(self.client.headers), cookies=dict(self.client.cookies))
+        self.addCleanup(client.close)
+        self.assertNotIn(str(ssh_config), client.get("/api/gateway/sources").text)
+        with patch("server.gateway.subprocess.run", return_value=response) as run:
+            result = client.get("/api/gateway/snapshots/impegni")
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(run.call_args.args[0][:3], ["ssh", "-F", str(ssh_config)])
+        ssh_config.chmod(0o644)
+        with patch("server.gateway.subprocess.run") as run:
+            self.assertEqual(client.get("/api/gateway/snapshots/impegni").status_code, 502)
+            run.assert_not_called()
+        for invalid in ["relative/config", "", "/invalid\x00config"]:
+            with self.assertRaises(ValueError): GatewaySource.model_validate({**source.model_dump(), "sshConfig": invalid})
+
+    def test_ssh_failure_and_timeout_are_distinguished_without_private_diagnostics(self):
+        self.owner(); self.allow()
+        self.write_config([{**self.source, "transport": "ssh", "sshHost": "nas-test"}])
+        app = create_app(self.settings)
+        client = TestClient(app, headers=dict(self.client.headers), cookies=dict(self.client.cookies))
+        self.addCleanup(client.close)
+        private_diagnostic = b"Bad owner or permissions on /private/config-example"
+        for error in [subprocess.CalledProcessError(255, ["ssh"], stderr=private_diagnostic), subprocess.TimeoutExpired(["ssh"], 10, stderr=private_diagnostic)]:
+            with patch("server.gateway.subprocess.run", side_effect=error):
+                result = client.get("/api/gateway/snapshots/impegni")
+            self.assertEqual(result.status_code, 502)
+            self.assertIn("Collegamento SSH", result.json()["detail"])
+            self.assertNotIn("/private/", result.text)
+            self.assertNotIn("Bad owner", result.text)
+
 
 if __name__ == "__main__":
     unittest.main()

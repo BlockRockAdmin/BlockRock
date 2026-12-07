@@ -104,6 +104,9 @@ fonte è abilitata per impostazione predefinita. Il quadro letto attraversa il
 servizio Nexus ma non viene archiviato, né allegato al prisma o al suo backup.
 Solo il consenso viene conservato nel database. Per configurazione, requisiti
 SSH e formato dei file, vedi [gateway personale](../docs/gateway-personale.md).
+Se la configurazione SSH normale non è compatibile con l'isolamento del servizio,
+il campo privato `sshConfig` permette un file dedicato con permessi `0600`.
+Il collegamento va provato nello stesso ambiente systemd usato da Nexus.
 
 ## Più dispositivi: stesso servizio, HTTPS e accesso privato
 

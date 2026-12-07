@@ -88,6 +88,7 @@ class GatewaySource(StrictModel):
     transport: Literal["file", "ssh"] = "file"
     adapter: Literal["blockrock-v1", "impegni-v1"] = "blockrock-v1"
     sshHost: str = Field(default="", max_length=120)
+    sshConfig: str | None = Field(default=None, min_length=1, max_length=4096)
 
     _label = field_validator("label")(required_text)
 
@@ -96,6 +97,9 @@ class GatewaySource(StrictModel):
             raise ValueError("Percorso assoluto richiesto")
         if self.transport == "ssh" and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", self.sshHost):
             raise ValueError("Alias SSH non valido")
+        if self.sshConfig is not None:
+            if self.transport != "ssh" or not Path(self.sshConfig).is_absolute() or "\x00" in self.sshConfig:
+                raise ValueError("Configurazione SSH privata con percorso assoluto richiesta")
 
     @property
     def categories(self):
@@ -144,6 +148,8 @@ class GatewayRegistry:
             snapshot = GatewaySnapshot.model_validate_json(raw)
             snapshot.source = source.label
             return snapshot
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            raise GatewayUnavailable("Collegamento SSH alla fonte non riuscito. Verifica la configurazione di Nexus e la disponibilità del NAS. Nessun dato del gateway è stato modificato.") from None
         except Exception:
             # Never include paths, SSH diagnostics or document contents in API errors.
             raise GatewayUnavailable("Fonte non disponibile o formato non valido. Nessun dato del gateway è stato modificato.") from None
@@ -172,9 +178,15 @@ def read_source(source: GatewaySource):
             raw = stream.read(MAX_SOURCE_BYTES + 1)
             modified = info.st_mtime
     else:
+        arguments = ["ssh"]
+        if source.sshConfig is not None:
+            info = Path(source.sshConfig).stat()
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise ValueError("La configurazione SSH deve essere un file privato del servizio (0600)")
+            arguments.extend(["-F", source.sshConfig])
         command = shlex.join(["python3", "-c", REMOTE_READ, source.path])
         result = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=yes", "-o", "ClearAllForwardings=yes", source.sshHost, command],
+            [*arguments, "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=yes", "-o", "ClearAllForwardings=yes", source.sshHost, command],
             capture_output=True, timeout=10, check=True,
         )
         envelope = json.loads(result.stdout)
