@@ -1,31 +1,118 @@
 # Gateway personale e quadro locale
 
-Il gateway personale permette di conservare e organizzare documenti, accordi,
-spese e necessità su NAS o PC locale. La persona sceglie quali dati condividere
-con BlockRock per ottenere riscontri sul proprio percorso. gateway è un
-esempio di gateway; il
-collegamento automatico e il controllo degli accessi per categoria sono da
-realizzare. Nessun gateway è collegato automaticamente.
+Il gateway personale conserva documenti e accordi sul NAS o PC scelto dalla
+persona. Nexus può ora leggere una fonte configurata dall'amministratore del
+servizio e assegnata a un solo account. La persona sceglie le categorie da
+consentire e può revocarle da «Il mio quadro».
 
-Nexus offre in «Il mio quadro» un'anteprima temporanea di un file JSON scelto
-manualmente. Il browser legge il file localmente; non lo invia all'API, non lo
-salva nell'account e lo elimina dalla vista quando si cambia pagina o si
-ricarica. Non è un backup o una sincronizzazione. Il nome della fonte e la data
-sono dichiarati nel file, non verificati autonomamente. L'anteprima non calcola
-saldi, non stima perdite e non dispone transazioni.
+Il primo adattatore riguarda **impegni e scadenze documentate di gateway**.
+Legge un archivio preciso tramite file locale o SSH: non cerca altri documenti,
+non modifica l'archivio e non richiede l'esposizione di un'API del NAS. Senza
+configurazione privata e autorizzazione dell'account, non legge alcuna fonte.
 
-Il prisma nella stessa pagina è distinto dall'anteprima del gateway: le letture
-e le note che la persona salva esplicitamente sono conservate nel suo account e
-incluse nelle esportazioni Nexus. Il file del gateway rimane temporaneo e non
-viene allegato al percorso quando si salva una lettura.
+## Uso in Nexus
 
-Formato iniziale (i dati sotto sono inventati):
+In «Il mio quadro», seleziona le categorie della fonte e premi «Collega fonte».
+«Aggiorna lettura» rilegge l'archivio; «Applica categorie e leggi» modifica il
+consenso; «Disconnetti fonte» lo revoca. Non c'è lettura periodica: all'apertura
+della pagina viene letta la prima fonte già autorizzata; le altre si aprono con
+il relativo pulsante. Le autorizzazioni restano conservate nell'account.
+
+Per l'archivio impegni, Nexus mostra nome, stato dichiarato, **rata contrattuale
+indicata**, **prima rata indicata** e nome del documento di riferimento. «Archivio
+modificato» è la data di modifica del file: non certifica l'attualità del debito.
+Non vengono ricavati saldo residuo, pagamenti effettuati o prossima scadenza.
+Un dato mancante o non valido impedisce la lettura; un errore rimuove il quadro
+precedente dalla vista, senza presentarlo come aggiornato.
+
+I dati letti passano dal servizio Nexus e rimangono temporanei nella pagina.
+Non vengono salvati nel percorso, nel localStorage o nei backup Nexus e non
+vengono inviati a sviluppatori, sponsor, IA remote o blockchain. L'amministratore
+del servizio e dei dispositivi può accedere ai dati: non è cifratura da dispositivo
+a dispositivo. Il database conserva solo il consenso per account, fonte e categorie;
+la cancellazione dell'account rimuove questi consensi attivi.
+
+Il prisma è distinto dal quadro: le valutazioni e note salvate esplicitamente
+sono conservate nell'account e incluse nelle esportazioni. Salvare una lettura
+non allega le voci del gateway. L'analisi automatica delle relazioni e il calcolo
+del margine economico restano da realizzare.
+
+## Configurazione privata del servizio
+
+L'amministratore prepara `server/data/gateway.json`, escluso da Git, leggibile
+solo dall'utente che avvia Nexus (`chmod 600`). Il file deve appartenere a tale
+utente. `npm run start:server` lo cerca accanto al database. La variabile
+`NEXUS_GATEWAY_CONFIG` permette un altro percorso; impostata alla stringa vuota
+disabilita tutte le fonti. Riavvia il servizio dopo una modifica.
+
+Esempio **inventato**, da adattare solo nella configurazione privata:
+
+```json
+{
+  "version": 1,
+  "sources": [{
+    "id": "impegni-personali",
+    "ownerId": "id-account-nexus",
+    "label": "Archivio impegni",
+    "transport": "ssh",
+    "sshHost": "nas-personale",
+    "path": "/archivio/privato/impegni_piano.json",
+    "adapter": "impegni-v1"
+  }]
+}
+```
+
+`ownerId` è l'ID interno dell'account nel database Nexus, non il nome utente.
+La corrispondenza va verificata dall'amministratore prima di assegnare la fonte.
+Host, percorsi e ID personali non devono essere pubblicati. Il browser riceve
+solo identificatore e nome della propria fonte, categorie disponibili e consenso.
+Un altro account non può elencarla né leggerla.
+
+Con `transport: "file"`, ometti `sshHost` e usa un percorso assoluto leggibile
+dall'utente del servizio. Con SSH occorrono Python 3 sul NAS, un alias già
+configurato, autenticazione a chiave e chiave host verificata in `known_hosts`
+dell'utente del servizio. La lettura non accetta password interattive e non
+aggiunge automaticamente chiavi host. Configurare una fonte non autorizza da
+solo la lettura: occorre il consenso nell'account.
+
+L'adattatore `impegni-v1` legge `versione: 1` e l'elenco `impegni`, con
+campi `nome`, `stato`, `rata`, `prima_rata` e `fonte`. Accetta `attivo`, `previsto`,
+`concluso`, `estinto`, `chiuso`; la rata deve avere al massimo due decimali e la
+prima rata deve essere una data valida `YYYY-MM-DD`. Il riferimento mostra solo
+il nome del file, senza aprire il documento originale. Gli altri campi non
+vengono restituiti. Le fonti hanno limite di 1 MB e 500 voci.
+
+Per archivi già nel formato sotto, usa `adapter: "blockrock-v1"`: sono disponibili
+le tre categorie `impegno`, `spesa`, `necessita`, filtrate dal servizio secondo
+il consenso dell'account. Il servizio legge il file configurato per validarlo;
+il filtro limita le voci restituite al browser, non l'accesso dell'amministratore.
+
+Gli endpoint autenticati sono `GET /api/gateway/sources`,
+`PUT /api/gateway/grants/{id}` con `{"categories":["impegno"]}`,
+`GET /api/gateway/snapshots/{id}` e `DELETE /api/gateway/grants/{id}` con `{}`.
+Le modifiche richiedono origine valida, JSON e token CSRF della sessione.
+L'API non accetta percorsi o host dal client. Il consenso viene ricontrollato
+anche dopo la lettura, prima di restituire i dati.
+
+I backup SQLite comprendono i consensi, ma **non** gli archivi sorgente, la
+configurazione privata o le chiavi SSH. Questi richiedono una conservazione
+separata. Ripristinare un vecchio database ripristina anche i consensi di allora:
+controllali prima di riattivare il collegamento.
+
+## File aperto manualmente
+
+Resta disponibile «Apri un file del quadro da questo dispositivo». In questo
+caso il browser legge il file localmente, senza inviarlo all'API o salvarlo
+nell'account. Il nome della fonte e la data sono dichiarati nel file. Alla
+ricarica occorre selezionarlo di nuovo.
+
+Formato iniziale (tutti i dati sono inventati):
 
 ```json
 {
   "format": "blockrock-gateway-v1",
   "source": "Esempio personale",
-  "updatedAt": "2026-11-06T10:00:00Z",
+  "updatedAt": "2026-12-07T10:00:00Z",
   "items": [
     {"title": "Anticipo per un acquisto", "kind": "impegno", "status": "previsto", "note": "In attesa di rimborso", "amountCents": 4250},
     {"title": "Acquisto per la casa", "kind": "necessita", "status": "in_corso", "note": "Rimandato", "amountCents": null}
@@ -33,7 +120,9 @@ Formato iniziale (i dati sotto sono inventati):
 }
 ```
 
-Sono ammessi tipi `impegno`, `spesa`, `necessita`; stati `previsto`, `in_corso`,
-`concluso`; importi in centesimi di euro oppure `null` se sconosciuti. Il file è
-limitato a 1 MB e 500 voci; una voce non valida blocca l'intera anteprima.
-Non inserire copie personali nel repository o nella blockchain.
+Sono ammessi stati `previsto`, `in_corso`, `concluso`; importi in centesimi di
+euro oppure `null` se sconosciuti. Campi facoltativi: `updatedAtLabel` nel quadro,
+`amountLabel`, `documentedDate` (`YYYY-MM-DD` oppure `null`), `dateLabel` e
+`reference` nelle voci. I file precedenti restano leggibili. Una voce non valida
+blocca l'intera anteprima. Non inserire copie personali nel repository o nella
+blockchain. Nessuna modalità dispone transazioni o stima perdite.

@@ -183,6 +183,7 @@ const formatTime = (value: string) =>
             :journey="app.journey"
             :can-edit="app.canEdit"
             :change="app.change"
+            :gateway="app.gateway"
           />
           <DataPanel
             v-else-if="page === 'data'"

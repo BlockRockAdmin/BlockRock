@@ -13,7 +13,7 @@
     "lint:eslint": "eslint . --fix",
     "lint": "run-s lint:*",
     "test": "node --test tests/*.test.mjs",
-    "test:api": "server/.venv/bin/python -m unittest server.test_app -v",
+    "test:api": "server/.venv/bin/python -m unittest server.test_app server.test_gateway -v",
     "test:e2e": "npm run build && playwright test",
     "start:server": "server/.venv/bin/python -m server.run"
   },

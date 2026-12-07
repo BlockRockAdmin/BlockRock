@@ -4,8 +4,20 @@ export type GatewayItem = {
   status: "previsto" | "in_corso" | "concluso";
   note: string;
   amountCents: number | null;
+  amountLabel: string;
+  documentedDate: string | null;
+  dateLabel: string;
+  reference: string;
 };
-export type GatewaySnapshot = { source: string; updatedAt: string; items: GatewayItem[] };
+export type GatewaySnapshot = { source: string; updatedAt: string; updatedAtLabel: string; items: GatewayItem[] };
+export type GatewayKind = GatewayItem["kind"];
+export type GatewaySourceInfo = { id: string; label: string; categories: GatewayKind[]; grantedCategories: GatewayKind[] };
+export type GatewayClient = {
+  sources: () => Promise<{ sources: GatewaySourceInfo[] }>;
+  allow: (id: string, categories: GatewayKind[]) => Promise<unknown>;
+  revoke: (id: string) => Promise<unknown>;
+  read: (id: string) => Promise<unknown>;
+};
 
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Formato non valido.");
@@ -31,7 +43,12 @@ export function parseGateway(raw: string): GatewaySnapshot {
     if (item.kind !== "impegno" && item.kind !== "spesa" && item.kind !== "necessita") throw new Error("Tipo di voce non valido.");
     if (item.status !== "previsto" && item.status !== "in_corso" && item.status !== "concluso") throw new Error("Stato della voce non valido.");
     if (item.amountCents !== null && (!Number.isSafeInteger(item.amountCents) || (item.amountCents as number) < 0)) throw new Error("Importo non valido.");
-    return { title: text(item.title, 160), kind: item.kind, status: item.status, note: text(item.note, 500, true), amountCents: item.amountCents as number | null };
+    const documentedDate = item.documentedDate ?? null;
+    if (documentedDate !== null && (typeof documentedDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(documentedDate) || !Number.isFinite(Date.parse(documentedDate)) || new Date(documentedDate).toISOString().slice(0, 10) !== documentedDate)) throw new Error("Data documentata non valida.");
+    return { title: text(item.title, 160), kind: item.kind, status: item.status, note: text(item.note, 500, true), amountCents: item.amountCents as number | null,
+      amountLabel: text(item.amountLabel ?? "Importo", 80), documentedDate,
+      dateLabel: text(item.dateLabel ?? "Data documentata", 80), reference: text(item.reference ?? "", 200, true),
+    };
   });
-  return { source, updatedAt, items };
+  return { source, updatedAt, updatedAtLabel: text(data.updatedAtLabel ?? "Aggiornato", 80), items };
 }

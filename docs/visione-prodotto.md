@@ -90,8 +90,10 @@ aumentare l'esposizione. Ogni regola operativa richiede specifica separata.
 L'obiettivo è elaborare i dati localmente, senza telemetria personale verso
 sviluppatori o sponsor. Un servizio esterno riceve solo i dati che la persona
 sceglie di inviargli; i dati personali non devono essere inseriti nella catena
-pubblica. I collegamenti automatici ai gateway e la selezione degli accessi non
-sono ancora implementati; la prima anteprima locale è descritta in
+pubblica. Nexus dispone di un primo collegamento in sola lettura agli impegni
+e alle date documentate di gateway, con fonte privata assegnata all’account,
+consenso per categoria e revoca. Il quadro resta temporaneo; l’analisi automatica
+delle relazioni è futura. Configurazione e confini sono descritti in
 [gateway-personale.md](gateway-personale.md).
 
 ## Confini del prodotto

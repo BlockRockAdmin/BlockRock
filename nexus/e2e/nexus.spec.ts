@@ -441,3 +441,52 @@ test("letture offline e conflitti tra dispositivi conservano entrambe le version
     await expect(other.locator(".prism-history-list")).not.toContainText("Lettura altro dispositivo");
   } finally { await context.close(); }
 });
+
+test("gateway: categorie, lettura, revoca e indisponibilità senza inviare i dati al percorso", async ({ page }) => {
+  const account = await register(page);
+  expect(account.username).toBeTruthy();
+  let granted: string[] = [];
+  let fail = false;
+  let reads = 0;
+  const uploaded: string[] = [];
+  page.on("request", request => { if (request.postData()?.includes("impegno-riservato-fixture")) uploaded.push(request.url()); });
+  await page.route("**/api/gateway/**", async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith("/sources")) return route.fulfill({ json: {sources: [{id: "fixture-source", label: "Archivio di prova", categories: ["impegno", "spesa", "necessita"], grantedCategories: granted}]} });
+    if (request.method() === "PUT") { granted = request.postDataJSON().categories; return route.fulfill({json: {categories: granted}}); }
+    if (request.method() === "DELETE") { granted = []; return route.fulfill({json: {ok: true}}); }
+    reads += 1;
+    if (fail) return route.fulfill({status: 502, json: {detail: "Fonte non disponibile"}});
+    if (!granted.length) return route.fulfill({status: 403, json: {detail: "Accesso revocato"}});
+    return route.fulfill({json: {format: "blockrock-gateway-v1", source: "Archivio di prova", updatedAt: "2026-12-07T10:00:00Z", updatedAtLabel: "Archivio modificato", items: [{title: "impegno-riservato-fixture", kind: "impegno", status: "in_corso", note: "Pagamenti non verificati", amountCents: 4250, amountLabel: "Rata contrattuale indicata", documentedDate: "2026-12-01", dateLabel: "Prima rata indicata", reference: "contratto-di-prova.pdf"}]}});
+  });
+  await page.getByRole("button", {name: "Il mio quadro", exact: true}).click();
+  await expect(page.getByRole("button", {name: "Collega fonte", exact: true})).toBeVisible();
+  expect(reads).toBe(0);
+  await expect(page.getByRole("button", {name: "Collega fonte", exact: true})).toBeDisabled();
+  await page.getByLabel("Impegni e scadenze documentate", {exact: true}).check();
+  await page.getByRole("button", {name: "Collega fonte", exact: true}).click();
+  await expect(page.locator(".gateway-entry")).toContainText("impegno-riservato-fixture");
+  expect(granted).toEqual(["impegno"]);
+  await expect(page.locator(".gateway-entry")).toContainText("Rata contrattuale indicata: 42,50");
+  await expect(page.locator(".gateway-entry")).toContainText("Prima rata indicata");
+  await page.getByLabel("Una nota per questa lettura").fill("Una riflessione sintetica");
+  await page.getByRole("button", {name: "Salva lettura", exact: true}).click();
+  await expect(page.locator(".sync-bar")).toContainText("Sincronizzato");
+  expect(uploaded).toEqual([]);
+  await page.setViewportSize({width: 390, height: 844});
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.locator(".gateway-source").screenshot({path: "/tmp/nexus-gateway-source-test.png"});
+  fail = true;
+  await page.getByRole("button", {name: "Aggiorna lettura", exact: true}).click();
+  await expect(page.getByRole("alert")).toContainText("Fonte non disponibile");
+  await expect(page.locator(".gateway-entry")).toHaveCount(0);
+  await page.getByRole("button", {name: "Disconnetti fonte", exact: true}).click();
+  await expect(page.getByRole("button", {name: "Collega fonte", exact: true})).toBeVisible();
+  const previous = reads;
+  await page.reload();
+  await page.getByRole("button", {name: "Il mio quadro", exact: true}).click();
+  await expect(page.getByRole("button", {name: "Collega fonte", exact: true})).toBeVisible();
+  expect(reads).toBe(previous);
+});

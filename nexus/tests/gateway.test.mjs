@@ -26,3 +26,16 @@ test("accetta importi sconosciuti e rifiuta file troppo grandi", () => {
   assert.equal(parseGateway(JSON.stringify({...example, items: [{...example.items[0], amountCents: null}]})).items[0].amountCents, null);
   assert.throws(() => parseGateway(" ".repeat(1_000_001)));
 });
+
+test("conserva etichette contrattuali, data documentata e fonte senza trasformarle in saldo", () => {
+  const data = {...example, updatedAtLabel: "Archivio modificato", items: [{...example.items[0], amountLabel: "Rata contrattuale indicata", documentedDate: "2026-12-01", dateLabel: "Prima rata indicata", reference: "contratto-di-prova.pdf"}]};
+  const result = parseGateway(JSON.stringify(data));
+  assert.equal(result.updatedAtLabel, "Archivio modificato");
+  assert.equal(result.items[0].amountLabel, "Rata contrattuale indicata");
+  assert.equal(result.items[0].documentedDate, "2026-12-01");
+  assert.equal(result.items[0].reference, "contratto-di-prova.pdf");
+  assert.equal(parseGateway(JSON.stringify(example)).items[0].documentedDate, null);
+});
+test("rifiuta date documentate impossibili", () => {
+  assert.throws(() => parseGateway(JSON.stringify({...example, items: [{...example.items[0], documentedDate: "2026-02-30"}]})));
+});

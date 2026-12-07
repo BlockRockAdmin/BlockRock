@@ -17,7 +17,9 @@ telefono.
   esplicitamente i conflitti. Le scritture non sovrascrivono revisioni più recenti.
 - Esportare il percorso in JSON; controllare un backup e aggiungerlo o sostituirlo.
 - Importare, solo su scelta esplicita, i passi del vecchio prototipo locale.
-- Aprire temporaneamente un file del proprio quadro nel browser, con fonte e data;
+- Leggere gli impegni e le date documentate di una fonte privata assegnata
+  all’account, con consenso per categoria e revoca; oppure aprire temporaneamente
+  un file del proprio quadro nel browser, con fonte e data;
   formato e limiti in [gateway personale](../docs/gateway-personale.md).
 - Esplorare nel prisma ispirato all'Ikigai quattro dimensioni, salvare una lettura
   con nota facoltativa e consultare lo storico privato. Le valutazioni sono scelte
@@ -83,6 +85,20 @@ presente con un aggiornamento privo del relativo campo. Dopo l'aggiornamento,
 riavvia il servizio e ricarica le schede aperte di Nexus; i nuovi backup richiedono
 la versione aggiornata dell'applicazione.
 
+## Gateway personale
+
+In «Il mio quadro» trovi le fonti assegnate al tuo account dall’amministratore.
+Scegli le categorie e premi «Collega fonte». Puoi aggiornare la lettura, cambiare
+il consenso o revocarlo. L’adattatore gateway legge l’archivio impegni tramite
+file o SSH; mostra rata contrattuale e prima data indicate, senza dedurre il
+saldo residuo o la prossima scadenza. Non modifica gli originali.
+
+La configurazione `server/data/gateway.json` è privata ed esclusa da Git. Nessuna
+fonte è abilitata per impostazione predefinita. Il quadro letto attraversa il
+servizio Nexus ma non viene archiviato, né allegato al prisma o al suo backup.
+Solo il consenso viene conservato nel database. Per configurazione, requisiti
+SSH e formato dei file, vedi [gateway personale](../docs/gateway-personale.md).
+
 ## Più dispositivi: stesso servizio, HTTPS e accesso privato
 
 La sincronizzazione funziona accedendo allo **stesso server** con lo stesso
@@ -105,6 +121,7 @@ Variabili del servizio:
 | Variabile | Significato |
 | --- | --- |
 | `NEXUS_ORIGIN` | Origine esatta del browser; avvio normale: `http://127.0.0.1:8788` |
+| `NEXUS_GATEWAY_CONFIG` | File privato delle fonti; `server.run` cerca `gateway.json` accanto al database. Stringa vuota: disabilitato. La factory API richiede il percorso esplicito tramite questa variabile |
 | `NEXUS_DATABASE` | Percorso SQLite; default `server/data/nexus.sqlite3` |
 | `NEXUS_INVITATION` | Invito di almeno 16 caratteri; vuoto chiude le registrazioni. Se assente, `server.run` crea/riusa il file privato |
 
@@ -143,7 +160,8 @@ npm run test:e2e
 I test browser compilano l'applicazione e avviano il servizio di produzione su
 loopback con un database sintetico temporaneo. Verificano due sessioni browser,
 bozze offline, conflitti, pausa, obiettivi, migrazione, backup JSON, recupero
-account, cambio password, cancellazione e viewport mobile. È possibile usare
+account, cambio password, cancellazione, viewport mobile e consenso/lettura/revoca
+del gateway con fonti simulate. È possibile usare
 Chrome già installato con `NEXUS_CHROME_PATH=/usr/bin/google-chrome`.
 
 ## Dati e sicurezza
@@ -185,7 +203,10 @@ La destinazione deve essere nuova, avere una cartella esistente e stare su un
 disco/copia separata dal database. Il comando usa l'API SQLite di backup,
 controlla l'integrità e crea il file con permessi `0600`. Un semplice `cp` del
 database attivo può tralasciare i dati nel WAL: usa il comando di backup.
-La copia include account, password sotto forma di hash, sessioni e tutti i percorsi.
+La copia include account, password sotto forma di hash, sessioni, percorsi e
+consensi del gateway. Non include archivi sorgente, `gateway.json` o chiavi SSH;
+conservali separatamente. Prima di riattivare un gateway dopo il ripristino,
+controlla i consensi riportati alla data della copia.
 Per chiudere le sessioni anche nel backup prima di un ripristino, cancellane
 la tabella `sessions` tramite SQLite sul file di copia.
 

@@ -8,6 +8,7 @@ import {
   parseSnapshot,
 } from "../domain/journey";
 import type { Journey, Snapshot } from "../domain/journey";
+import type { GatewayClient } from "../domain/gateway";
 
 type User = { id: string; username: string; displayName: string };
 type Session = { user: User; csrf: string; recoveryCode?: string };
@@ -68,7 +69,7 @@ export function useJourney() {
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),
         ...(csrf ? { "X-Nexus-CSRF": csrf } : {}),
       },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     const result = await response.json();
     if (!response.ok)
@@ -396,7 +397,21 @@ export function useJourney() {
     window.removeEventListener("beforeunload", beforeUnload);
     window.removeEventListener("storage", storageChanged);
   });
+  async function gatewayApi<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+    try { return await api<T>(path, method, body); }
+    catch (reason) {
+      if (reason instanceof ApiError && reason.status === 401) sessionExpired.value = true;
+      throw reason;
+    }
+  }
+  const gateway: GatewayClient = {
+    sources: () => gatewayApi("gateway/sources"),
+    allow: (id, categories) => gatewayApi(`gateway/grants/${encodeURIComponent(id)}`, "PUT", { categories }),
+    revoke: (id) => gatewayApi(`gateway/grants/${encodeURIComponent(id)}`, "DELETE", {}),
+    read: (id) => gatewayApi(`gateway/snapshots/${encodeURIComponent(id)}`),
+  };
   return {
+    gateway,
     user,
     journey,
     loading,

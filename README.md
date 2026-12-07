@@ -42,8 +42,9 @@ Una persona registra un impegno per un acquisto e, nel frattempo, riceve una
 bolletta imprevista. Il gateway personale conserva questi elementi; BlockRock
 potrà mettere in evidenza il denaro impegnato e la necessità rimandata, per
 aiutare la persona a valutare il proprio margine. Una futura riserva potrebbe
-aiutarla ad assorbire l'imprevisto se contiene risorse disponibili. Oggi il
-collegamento automatico e l'analisi sono ancora da realizzare.
+aiutarla ad assorbire l'imprevisto se contiene risorse disponibili. Oggi Nexus
+legge impegni e date documentate da una fonte privata configurata per l'account, con consenso revocabile. L'analisi delle conseguenze è ancora da
+realizzare.
 
 ## Perché la blockchain
 
@@ -63,7 +64,7 @@ rendimenti né l’assenza di perdite.
 
 ```mermaid
 flowchart LR
-    G["📁 Gateway personale<br/>documenti e impegni"] -. "dati scelti" .-> N["◈ Nexus<br/>quadro e prisma"]
+    G["📁 Gateway personale<br/>documenti e impegni"] -- "sola lettura autorizzata" --> N["◈ Nexus<br/>quadro e prisma"]
     N -. "eventi autorizzati" .-> B["⛓ Blockchain<br/>storico verificabile"]
     N -. "percorso da definire" .-> R["◌ Riserva<br/>obiettivo di protezione"]
     S["♡ Sostenitori"] --> P["Sviluppo del progetto"]
@@ -73,8 +74,8 @@ flowchart LR
 
 | Elemento | Ruolo |
 | --- | --- |
-| **Gateway personale** | Organizza documenti, accordi e impegni su un NAS o PC scelto dalla persona. gateway è un possibile gateway; il collegamento automatico è da realizzare. |
-| **Nexus** | Offre uno spazio personale per passi, obiettivi e interessi, un primo prisma interattivo e un’anteprima locale di file. |
+| **Gateway personale** | Organizza documenti, accordi e impegni su un NAS o PC scelto dalla persona. Primo collegamento a gateway in sola lettura, per impegni e date documentate, assegnato al singolo account con consenso per categoria. |
+| **Nexus** | Offre uno spazio personale per passi, obiettivi e interessi, un prisma con storico e la lettura temporanea di fonti private o file scelti dalla persona. |
 | **Blockchain** | Il nodo Rust registra transazioni firmate in blocchi, con consenso Proof of Authority. Il collegamento con il percorso personale è futuro. |
 | **Riserva** | È un obiettivo da costruire con risorse effettivamente disponibili. Regole di accumulo e gestione degli asset sono da definire. |
 
@@ -92,8 +93,8 @@ dati degli utenti.
 | Disponibile oggi | Ancora da costruire |
 | --- | --- |
 | Nodo Rust prototipale, transazioni firmate, blocchi e rete PoA | Contratti per il percorso e per la riserva |
-| Nexus con account privati, obiettivi e passi personali | Gateway collegati automaticamente e permessi per categoria |
-| Prisma interattivo con storico privato e anteprima temporanea di file locali | Analisi delle relazioni tra gli eventi |
+| Nexus con account privati, obiettivi e passi personali | Altre fonti documentali e adattatori del gateway |
+| Prisma con storico; gateway in sola lettura, consenso per categoria e revoca | Analisi delle relazioni tra gli eventi |
 | Esportazione, ripristino e sincronizzazione con lo stesso servizio Nexus | Regole operative per il cuscinetto e l’eventuale gestione multi-asset |
 
 Le letture del prisma sono scelte dalla persona e salvate nel suo account Nexus,
@@ -105,7 +106,7 @@ e il capitale investito comportano rischi diversi e non assicurano guadagni.
 
 - **[Nexus](nexus/README.md)** — avvio locale, account e backup.
 - **[Il nodo BlockRock](docs/nodo.md)** — avvio, rete, consenso e API.
-- **[Gateway personale](docs/gateway-personale.md)** — formato dell’anteprima locale.
+- **[Gateway personale](docs/gateway-personale.md)** — collegamento privato, consensi e formato dei file.
 - **[Visione del prodotto](docs/visione-prodotto.md)** — percorso, confini e principi.
 - **[Roadmap](docs/roadmap.md)** — cosa è stato realizzato e cosa resta da definire.
 - **[Monitoraggio metabolico](docs/hypothalamus.md)** — telemetria locale del nodo.

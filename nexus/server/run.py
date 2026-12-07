@@ -28,7 +28,8 @@ def main():
     database = Path(os.environ.get("NEXUS_DATABASE", "server/data/nexus.sqlite3"))
     invitation = prepare_invitation(database)
     origin = os.environ.get("NEXUS_ORIGIN", "http://127.0.0.1:8788")
-    settings = Settings(database=database, origin=origin)
+    gateway_config = database.parent / "gateway.json"
+    settings = Settings(database=database, origin=origin, gateway_config=gateway_config if gateway_config.is_file() else None)
     dist = Path(__file__).resolve().parents[1] / "dist" / "index.html"
     if not dist.is_file():
         raise SystemExit("Prima esegui npm run build dalla cartella nexus.")

@@ -21,6 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
+from server.gateway import GatewayRegistry, GatewayUnavailable, Kind
 
 MAX_BODY = 2_000_000
 SESSION_AGE = 7 * 24 * 60 * 60
@@ -181,6 +182,10 @@ class Update(StrictModel):
     journey: Journey
 
 
+class GatewayGrant(StrictModel):
+    categories: list[Kind] = Field(min_length=1, max_length=3)
+
+
 def password_hash(password: str, salt: bytes | None = None) -> str:
     salt = salt or secrets.token_bytes(16)
     digest = scrypt(password.encode(), salt=salt, n=32768, r=8, p=1, maxmem=64 * 1024 * 1024)
@@ -196,8 +201,10 @@ def token_hash(token: str) -> str:
 
 
 class Settings:
-    def __init__(self, *, database: Path | None = None, origin: str | None = None, invitation: str | None = None):
+    def __init__(self, *, database: Path | None = None, origin: str | None = None, invitation: str | None = None, gateway_config: Path | None = None):
         self.database = database or Path(os.environ.get("NEXUS_DATABASE", "server/data/nexus.sqlite3"))
+        configured_gateway = os.environ.get("NEXUS_GATEWAY_CONFIG")
+        self.gateway_config = (Path(configured_gateway) if configured_gateway else None) if configured_gateway is not None else gateway_config
         self.origin = (origin or os.environ.get("NEXUS_ORIGIN", "http://127.0.0.1:5173")).rstrip("/")
         parsed = urlsplit(self.origin)
         if parsed.path or parsed.query or parsed.fragment or parsed.username or not parsed.hostname:
@@ -227,6 +234,11 @@ class Database:
                     token TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                     csrf TEXT NOT NULL, expires INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS gateway_grants (
+                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    source_id TEXT NOT NULL, categories TEXT NOT NULL,
+                    PRIMARY KEY (user_id, source_id)
+                );
             """)
         os.chmod(path, 0o600)
 
@@ -248,6 +260,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     database = Database(settings.database)
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.database = database
+    gateways = GatewayRegistry(settings.gateway_config)
     # Limitazione in memoria: un solo processo Uvicorn, come nel deployment fornito.
     attempts: dict[str, list[float]] = {}
     attempts_lock = threading.Lock()
@@ -396,6 +409,56 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def get_journey(request: Request):
         row = current(request)
         return {"journey": Journey.model_validate_json(row["journey"]).model_dump(), "revision": row["revision"], "updatedAt": row["updated_at"]}
+
+    def gateway_source(request, source_id):
+        owner = current(request)
+        source = gateways.find(owner["id"], source_id)
+        if source is None:
+            raise HTTPException(404, "Fonte non disponibile per questo account.")
+        return owner, source
+
+    def gateway_categories(user_id, source_id):
+        with database.connect() as db:
+            row = db.execute("SELECT categories FROM gateway_grants WHERE user_id=? AND source_id=?", (user_id, source_id)).fetchone()
+        return json.loads(row["categories"]) if row else []
+
+    @app.get("/api/gateway/sources")
+    def gateway_sources(request: Request):
+        owner = current(request)
+        return {"sources": [{"id": source.id, "label": source.label, "categories": source.categories, "grantedCategories": gateway_categories(owner["id"], source.id)} for source in gateways.for_owner(owner["id"])]}
+
+    @app.put("/api/gateway/grants/{source_id}")
+    def gateway_grant(source_id: str, data: GatewayGrant, request: Request):
+        owner, source = gateway_source(request, source_id)
+        if len(set(data.categories)) != len(data.categories) or not set(data.categories).issubset(source.categories):
+            raise HTTPException(422, "Categorie non disponibili per questa fonte.")
+        with database.connect() as db:
+            db.execute("INSERT INTO gateway_grants VALUES (?,?,?) ON CONFLICT(user_id, source_id) DO UPDATE SET categories=excluded.categories", (owner["id"], source.id, json.dumps(data.categories)))
+        return {"categories": data.categories}
+
+    @app.delete("/api/gateway/grants/{source_id}")
+    def gateway_revoke(source_id: str, request: Request):
+        owner, source = gateway_source(request, source_id)
+        with database.connect() as db:
+            db.execute("DELETE FROM gateway_grants WHERE user_id=? AND source_id=?", (owner["id"], source.id))
+        return {"ok": True}
+
+    @app.get("/api/gateway/snapshots/{source_id}")
+    def gateway_snapshot(source_id: str, request: Request):
+        owner, source = gateway_source(request, source_id)
+        if not gateway_categories(owner["id"], source.id):
+            raise HTTPException(403, "Collega la fonte e scegli prima le categorie da leggere.")
+        try:
+            snapshot = gateways.read(source)
+        except GatewayUnavailable as error:
+            raise HTTPException(502, str(error)) from None
+        # A revocation during a slow read takes effect before returning any data.
+        categories = gateway_categories(current(request)["id"], source.id)
+        if not categories:
+            raise HTTPException(403, "Accesso alla fonte revocato.")
+        result = snapshot.model_dump()
+        result["items"] = [item for item in result["items"] if item["kind"] in categories]
+        return result
 
     @app.put("/api/journey")
     def update_journey(data: Update, request: Request):
