@@ -5,3 +5,8 @@
 
 /* Black, crimson and green identity. */
 .brand-mark{color:#ff486a;background:#1a0b10}.button-primary{background:#e11d48;color:#fff}.button-primary:hover{background:#c3133a}.button-outline{border-color:#a92d47;color:#ffd3dd}.hero-art{background:radial-gradient(ellipse at 36% 36%,#ef174126,transparent 54%),radial-gradient(ellipse at 65% 65%,#39f69b1c,transparent 55%)}.prism-rings i:nth-child(1),.prism-rings i:nth-child(4){box-shadow:0 0 26px #fc174019}.prism-rings i:nth-child(2),.prism-rings i:nth-child(3){box-shadow:0 0 25px #42f7a315}.principles article:nth-child(2) .line-icon{color:#ff486a}.status-badge{color:#7af8b3;border-color:#287b50}.status-badge.future{color:#ff8aa3;border-color:#8d2940}.privacy-note{background:#101513;border-color:#50efa0}.example .eyebrow{color:#ff8ca4}.example h2 em{color:#ff6a87}.example-layout>div>p:not(.eyebrow){color:#e1d8db}.example-layout .note{color:#c4aeb5!important}
+
+/* Volo sulla città dietro l'apertura (docs/assets/city.js). */
+.topbar{position:relative;z-index:3}.hero-stage{position:relative;isolation:isolate;overflow:hidden;margin-top:-105px;padding-top:105px;background:#090909}.city-canvas{position:absolute;inset:0;z-index:-2;display:block;width:100%;height:100%;opacity:0;transition:opacity 1.6s ease}.city-canvas.ready{opacity:1}.city-shade{position:absolute;inset:0;z-index:-1;pointer-events:none;background:linear-gradient(90deg,#090909f2 0,#090909cc 30%,#09090966 58%,#09090959 100%),linear-gradient(180deg,#090909 0,#09090900 26%,#09090900 74%,#090909 100%)}
+@media(max-width:900px){.city-shade{background:linear-gradient(180deg,#090909 0,#090909b8 22%,#0909099e 62%,#090909 100%)}}
+@media(max-width:540px){.hero-stage{margin-top:-81px;padding-top:81px}}
