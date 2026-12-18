@@ -1,11 +1,11 @@
 # Roadmap di BlockRock
 
-Stato aggiornato il 7 dicembre 2026. La visione di riferimento è in
+Stato aggiornato il 18 dicembre 2026. La visione di riferimento è in
 [visione-prodotto.md](visione-prodotto.md).
 
 | Passaggio | Stato | Risultato e criterio di chiusura |
 | --- | --- | --- |
-| Nodo e rete di prova | Prototipo funzionante | Consenso PoA, sincronizzazione dei blocchi e inoltro delle transazioni anche tramite relay. Restano separati persistenza della coda e preparazione all'esercizio stabile. |
+| Nodo e rete di prova | Prototipo funzionante | Consenso PoA, sincronizzazione dei blocchi e inoltro delle transazioni anche tramite relay. Provato il 18/12 su due macchine della rete di casa: il seguace recupera la catena in circa 0,2 s e riceve ogni blocco circa 0,1 s dopo il sigillo ([misure](../os/linux/README.md)). Restano peer indicati a mano per reti diverse (oggi solo mDNS), persistenza della coda e preparazione all'esercizio stabile. |
 | Conti di prova nella genesi | Corretto | I conti iniziali hanno una chiave esplicita. Il record di metadati impegna allocazioni e set PoA nell’hash del blocco 0. I nuovi conti nascono con una registrazione sigillata in catena. |
 | BlockRock OS: immagine Linux | Prototipo verificato | Il nodo parte come unico servizio di un kernel Linux con initramfs: catena in RAM, su disco ext4 con riavvii e in due VM che si sincronizzano via P2P. ISO avviabile BIOS e UEFI, da CD e da disco. Collaudi e misure in [os/linux](../os/linux/README.md). |
 | Revisore bare-metal | Prototipo verificato | Programma senza sistema operativo che verifica export BRAU v1, con replay del registro dei conti quando il profilo fidato è BRPF v2. La CI verifica in QEMU sia il corpus v1 sia gli esiti v2 ricavati dal nodo. [Specifica](formato-revisore-v1.md), [revisore](../os/verifier/README.md). |

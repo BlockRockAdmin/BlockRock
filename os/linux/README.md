@@ -59,3 +59,28 @@ ISO ibrida: 25.944.064 byte (24,7 MiB). La RAM a riposo è `MemTotal - MemAvaila
 Initramfs: circa 8,8 MB (8,4 MiB), nodo incluso (17,9 MB prima della compressione). A configurazione identica la genesi è riproducibile. A ogni avvio effimero i collaudi ricalcolano l’hash usando la chiave PoA pubblica osservata sul log.
 
 L’immagine parte con una sola autorità locale e zero conti. I saldi delle prove vengono impostati dagli overlay. Un vecchio archivio su disco richiede un nuovo `CHAIN_PATH`.
+
+## Due macchine sulla rete di casa (18/12/2026)
+
+`os/linux/two-hosts.py` prova la rete vera: l'autorità gira su una macchina remota raggiunta via SSH, il seguace su quella locale. Sono due nodi release come processi utente, senza VM, spenti alla fine di ogni giro. L'API REST dell'autorità resta su `127.0.0.1` e si legge con un tunnel SSH. Oggi i nodi si trovano solo con mDNS: le due macchine devono stare nella stessa rete locale.
+
+```bash
+cargo build --release --offline --locked -p zion-core --bin node
+cargo build --offline --locked -p blockrock-core-lib --example os_fixture
+python3 -B os/linux/two-hosts.py --remoto <alias-ssh> --cartella <dir-remota> --uscita <dir-locale>
+```
+
+Ogni giro: due blocchi sull'autorità, avvio del seguace, 10 blocchi nuovi seguiti su entrambi i nodi, una transazione inviata al seguace e inoltrata all'autorità, poi confronto di catene e saldi.
+
+Misure del 18/12: autorità su un desktop via cavo, seguace su un portatile in Wi-Fi, stessa rete /24, ping medio 2 ms.
+
+| Prova | Esito | Tempo |
+| --- | --- | --- |
+| Scoperta mDNS fra le due macchine | 3/3 | in entrambi i sensi, sugli indirizzi della rete di casa |
+| Il seguace recupera 3 blocchi | 3/3 | 0,17–0,22 s dal lancio del seguace |
+| Nuovo blocco visto dal seguace | 30/30 | 4,97–4,98 s di mediana dall'invio, quasi tutto attesa del tick da 5 s |
+| Dal sigillo all'accettazione sul seguace (log, orologi NTP) | 33 blocchi | mediana 106 ms, minimo 61 ms, massimo 193 ms |
+| Transazione inviata al seguace e inoltrata | 3/3 | in blocco dopo 4,93–5,06 s |
+| Catene e saldi finali uguali, il seguace non sigilla | 3/3 | — |
+
+Per nodi in reti diverse serve un modo per indicare i peer a mano: con il solo mDNS non si trovano.
